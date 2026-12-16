@@ -3,7 +3,7 @@
 **One thin coordinator session over many parallel Claude Code sessions.** It gives you a daily
 ledger, scoped briefs, a findings protocol, and one verified merge at a time.
 
-> **Status:** v0.2.11, 2026-11-23. The numbers are a snapshot as of 0.1.1 (2026-10-14) of a pattern run
+> **Status:** v0.3.0, 2026-12-16. The numbers are a snapshot as of 0.1.1 (2026-10-14) of a pattern run
 > for 10 coordination days: 57 merges verified, 127 findings with recorded outcomes, up to 16 tracks in
 > a day. The scripts and the scope guard came to this plugin in 0.2.0, after those days.
 >
@@ -109,8 +109,8 @@ and the order. The human stays in the loop for every decision and every merge.
   run under it, and the guard hook always starts `powershell.exe`. macOS and Linux are not verified
   either, and the scope guard is Windows-only as shipped. Six scripts (`coord-brief`, `coord-handoff`,
   `coord-log`, `merge-verify`, `slot-check`, `repo-snapshot`) refuse to start on a git older than
-  2.38 (exit 2, one line); `coord-set` and `coord-status` do so when they use git to find the ledger
-  (no `-Ledger`); the guard hook does not check it.
+  2.38 (exit 2, one line); `coord-set`, `coord-status` and `coord-get` do so when they use git to find
+  the ledger (no `-Ledger`); the guard hook does not check it.
 - Claude Code can hold a message from another session for your approval. Whether it does is set
   by "Messages from your other sessions" in `/config`. A message held by default is dropped after
   five minutes unless `dialogExpiry` says otherwise; one held by an explicit `hold` setting is
@@ -240,6 +240,9 @@ calls these from the plugin folder (`${CLAUDE_PLUGIN_ROOT}/scripts/`):
   (Tracks, Merge slots, Owed checks, Findings, Queue) grouped as running, waiting, queued,
   blocked and done, each line ending in the ledger line it came from; `-Verify` checks the
   claims it can against `gh`.
+- `coord-get.ps1`: a read-only lookup over one ledger. `-Id <token>` prints every line that holds
+  the token whole (plain comment blocks aside), by section, each with its line number (cut at about 4,000 characters unless
+  `-Full`); `-Section <name>` prints one section. It judges nothing.
 
 Every script ends with one verdict line and prints text for you to send; none sends a message.
 
@@ -280,7 +283,8 @@ the denylist (and CI) reads the scrub suite's denylist rows as UNCHECKED, not pa
 - PowerShell 7, macOS and Linux are not verified (see Requirements).
 - `coord-set` does not refuse a dotted time (`10.22`): that would also refuse "Opus 4.15" and "git 2.38". It
   refuses a typed time with a colon, a fullwidth colon or `10h22`.
-- `coord-status` and `coord-set` check the git 2.38 floor only when they use git to find the ledger (no `-Ledger`).
+- `coord-status`, `coord-set` and `coord-get` check the git 2.38 floor only when they use git to find the ledger
+  (no `-Ledger`).
 - One CI workflow ships (`.github/workflows/test.yml`): it runs `tests\run.ps1` under Windows PowerShell 5.1 on
   pull requests and manual runs only (no push or schedule trigger). On the runner the scrub suite skips its
   private-denylist rows and the guard suite skips its five G9 timing rows; both print as UNCHECKED, so a green

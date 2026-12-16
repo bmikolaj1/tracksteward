@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-16
+
+- **`coord-get.ps1`, a new script** (`tests/scripts/coord-get.test.ps1`, a section in
+  `skills/coordinate/SKILL.md`, README). A read-only lookup over one ledger: `-Id <token>` prints
+  every line holding the token as a whole token, grouped by section with its line number, capped at
+  about 4,000 characters (`-Full`, `-Newest`, `-Since <HH:mm>`); `-Section <name>` prints one section
+  whole. `-Id` does not search plain comment blocks, so the ledger template's examples are not matches. No existing script's output changes.
 - **Search before a new helper** (`templates/brief-template.md`, `skills/coordinate/SKILL.md`). The brief now
   tells every track that, before it writes a new helper, its researcher (or the track itself, if it uses none)
   searches the repo for an existing one and reuses it if it does the job. `coord-brief.ps1 -Check` does not
