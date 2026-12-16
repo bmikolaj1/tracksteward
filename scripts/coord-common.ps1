@@ -2,7 +2,7 @@
 #
 # coord-common.ps1 - helpers shared by the coordinate scripts. Today
 # coord-log.ps1, coord-set.ps1, coord-status.ps1, coord-brief.ps1,
-# coord-handoff.ps1, repo-snapshot.ps1, slot-check.ps1 and merge-verify.ps1
+# coord-handoff.ps1, coord-get.ps1, repo-snapshot.ps1, slot-check.ps1 and merge-verify.ps1
 # dot-source it, from the same folder:
 # `. (Join-Path $PSScriptRoot 'coord-common.ps1')`. The scope guard hook
 # (hooks/coord-scope-guard.ps1) shares it too.
@@ -1420,7 +1420,7 @@ function Write-CoordLedgerSwap {
     return [pscustomobject]@{ Ok = $true; Status = 'written'; Temp = $null; Error = $null }
 }
 
-# The ledger coord-set.ps1, coord-log.ps1 and coord-status.ps1 work on, from their -Ledger
+# The ledger coord-set.ps1, coord-log.ps1, coord-status.ps1 and coord-get.ps1 work on, from their -Ledger
 # argument. Without it: today's ledger,
 # <main checkout>/.claude/coordination/<yyyy-MM-dd>.md, and only when the
 # current directory is in that repo's MAIN checkout (from a linked worktree or

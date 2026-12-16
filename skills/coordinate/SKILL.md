@@ -431,6 +431,17 @@ the repo's main checkout only.
 - A ledger that cannot be read prints `STATUS: could not read - <reason>` (exit 2); report that as
   is, never as "nothing running".
 - Put the STATUS line into the day-close handover and the kickoff prompt.
+- **Everything on one id** (a finding, a queue item, a PR, a track, a session id) is a lookup, not a
+  read of the ledger, from the PowerShell tool, in process:
+  `& "${CLAUDE_PLUGIN_ROOT}/scripts/coord-get.ps1" -Id <token> [-Since <HH:mm>] [-Newest] [-Full] [-Ledger <path>]`.
+  From Bash, the same `MSYS_NO_PATHCONV=1 powershell.exe ... -File "$(cygpath -w ...)"` form as above.
+  It prints every line holding the token whole, by section, cut at about 4,000 characters unless
+  `-Full` (`-Newest` keeps the last matches in the file instead of the first). Quote a PR number:
+  `-Id '#25'`, or the shell reads it as a comment. `-Section <name>` prints one section, uncapped.
+  A session id is found only in the spelling you pass (short and full forms
+  do not find each other), so pass it as the ledger writes it. The template's comment blocks are not
+  searched. It judges nothing; the board does that. It searches one ledger, not the archive, and it does not
+  replace reading the ledger whole where this skill asks for that.
 
 ## Findings protocol
 
