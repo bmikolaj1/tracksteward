@@ -7,8 +7,8 @@ ledger, scoped briefs, a findings protocol, and one verified merge at a time.
 > for 10 coordination days: 57 merges verified, 127 findings with recorded outcomes, up to 16 tracks in
 > a day. The scripts and the scope guard came to this plugin in 0.2.0, after those days.
 >
-> **Support mode:** since its announcement, the project is in support mode. No new features are
-> planned, and updates come only when they make sense. Feedback is welcome through
+> **Maintenance:** the project is maintained. The maintainer keeps updating it with improvements
+> and bug fixes, with no promised dates or roadmap. Feedback is welcome through
 > [issues](https://github.com/bmikolaj1/tracksteward/issues).
 >
 > **Platform:** the scripts and the scope guard are PowerShell, verified on Windows 11 with Windows
@@ -26,7 +26,9 @@ open at the same time as another one in 40.2% of the repositories (53.4% within 
 It replayed the merges of 747 such co-active pairs, one per repository:
 
 - Pairs from **the same agent** hit a textual merge conflict **19.8%** of the time, about one in
-  five. Several Claude Code sessions on one repo are this case.
+  five. Several Claude Code sessions on one repo are like this case, but Claude Code
+  was only one of the agents studied (459 of the 33,596 PRs), so read the rate as a pointer, not as
+  a measurement of Claude Code sessions.
 - Pairs from **two different agents** conflicted **41.7%** of the time, but they were rare: 0.5% of
   the co-active pairs, in 122 of the 2,807 repositories.
 - These are textual conflicts only, a lower bound. Build breaks and semantic clashes come on top.
