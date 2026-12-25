@@ -942,6 +942,39 @@ Invoke-Group 'G3 paths' {
     $netDrive = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Network } | Select-Object -First 1)
     if ($netDrive.Count) { Test-Block 'G3-54 a target on a mapped network drive is refused' (Invoke-Edit -Cwd $wtA1 -Path ($netDrive[0].Name + 'csg-no~1\x.txt') -Tool 'Write') @('is on a network drive; the guard cannot verify where it lands') }
     else { Skip 'G3-54 a target on a mapped network drive' 'this machine has no mapped network drive' }
+    if ($netDrive.Count) { Test-Block 'G3-55 a drive-relative target (Z:x.txt) on a mapped network drive is refused' (Invoke-Edit -Cwd $wtA1 -Path ($netDrive[0].Name.Substring(0, 2) + 'x.txt') -Tool 'Write') @('is on a network drive; the guard cannot verify where it lands') }
+    else { Skip 'G3-55 a drive-relative target on a mapped network drive' 'this machine has no mapped network drive' }
+
+    # A target with no drive letter is on the drive the hook process runs from, here the fixture's own.
+    $noLetter = (Join-Path $wtA1 'src\a1\x.ps1').Substring(2)
+    Test-Allow 'G3-56 an in-scope target that starts with one separator (no drive letter) is allowed' (Invoke-Edit -Cwd $wtA1 -Path $noLetter -Tool 'Write')
+    Test-Block 'G3-57 an out-of-scope one is refused, named with its drive' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt').Substring(2) -Tool 'Write') @(((Join-Path $wtA1 'other\x.txt') + ' ' + $stdScopeTail))
+    Test-Block 'G3-58 the same with forward slashes' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt').Substring(2).Replace('\', '/') -Tool 'Write') @(((Join-Path $wtA1 'other\x.txt') + ' ' + $stdScopeTail))
+
+    # The drive check sees each spelling before the path is expanded. No mapped drive is needed: a copy of the hook that
+    # takes a fixed drive for a network one refuses every local target. The refusal names the unexpanded path (its '..'
+    # still in it) when it comes from the first check; the rows do not watch when GetFullPath itself is called.
+    $pretend = Join-Path $root 'pretend\hooks\coord-scope-guard.ps1'
+    foreach ($d in @('pretend\hooks', 'pretend\scripts')) { [void][IO.Directory]::CreateDirectory((Join-Path $root $d)) }
+    $hookText = [System.IO.File]::ReadAllText($hookPath)
+    $asked = '-eq [System.IO.DriveType]::Network'
+    Report ($hookText.Contains($asked)) 'G3-59 fixture: the hook asks for a network drive in the words the copy changes' ''
+    [System.IO.File]::WriteAllText($pretend, $hookText.Replace($asked, '-eq [System.IO.DriveType]::Fixed'), $utf8)
+    [System.IO.File]::Copy((Join-Path (Split-Path -Parent $hookPath) '..\scripts\coord-common.ps1'), (Join-Path $root 'pretend\scripts\coord-common.ps1'), $true)
+    $drv = $root.Substring(0, 2)
+    foreach ($c in @(
+            @(($drv + '\dir\..\x.txt'), ($drv + '\dir\..\x.txt')),
+            @(($drv + 'dir\..\x.txt'), ($drv + 'dir\..\x.txt')),
+            @('\dir\..\x.txt', ($drv + '\dir\..\x.txt')),
+            @('/dir/../x.txt', ($drv + '/dir/../x.txt')))) {
+        Test-Block "G3-59 local drives taken for network ones: $($c[0]) is refused, and named unexpanded" (Invoke-Edit -Cwd $wtA1 -Path $c[0] -Tool 'Write' -Script $pretend) @('coord-scope-guard: ' + $c[1] + ' is on a network drive; the guard cannot verify where it lands')
+    }
+    # The drive is asked once more of the expanded path: with the first check taken out as well, the refusal still
+    # comes, and names the path without its '..'.
+    $early = "if (`$p -match '\A[A-Za-z]:') {"
+    Report ($hookText.Contains($early)) 'G3-64 fixture: the hook asks for the drive before expanding in the words the copy changes' ''
+    [System.IO.File]::WriteAllText($pretend, $hookText.Replace($asked, '-eq [System.IO.DriveType]::Fixed').Replace($early, 'if ($false) {'), $utf8)
+    Test-Block 'G3-64 ... and without the first check it is refused by its expanded path' (Invoke-Edit -Cwd $wtA1 -Path ($drv + '\dir\..\x.txt') -Tool 'Write' -Script $pretend) @('coord-scope-guard: ' + $drv + '\x.txt is on a network drive; the guard cannot verify where it lands')
 
     # A target under a .git folder is judged in the working tree that holds the folder: here the main checkout, which
     # is not A1's. Asked inside .git, git names no working tree, and the edit would go through with a warning.

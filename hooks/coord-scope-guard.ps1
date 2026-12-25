@@ -1078,13 +1078,16 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
             $base = Get-CsgProp $script:csgEvt 'cwd'
             if (-not $base) { $base = [System.Environment]::CurrentDirectory }
             $p = [System.IO.Path]::Combine($base, $p)
+            # A path that starts with one separator (\x) comes back as it was: it is on the
+            # hook process's own drive (or share), which is put in front here.
+            if ($p -match '\A[\\/](?![\\/])') { $p = [System.IO.Path]::GetPathRoot([System.Environment]::CurrentDirectory).TrimEnd('\') + $p }
         }
     }
     catch { Exit-CsgBlock ($raw + ' cannot be resolved to a full path (' + $_.Exception.Message + '); the guard cannot verify where it lands') }
     # Both network checks come before GetFullPath, which can open the path to expand
-    # a short name (NAME~1) in it.
+    # a short name (NAME~1) in it. A drive-relative path (Z:x) is judged by its letter too.
     if ($p -match '\A[\\/]{2}') { Exit-CsgBlock ($p + ' is a network or device path; the guard cannot verify where it lands') }
-    if (Test-CsgDrivePath $p) {
+    if ($p -match '\A[A-Za-z]:') {
         $dt = $null
         try { $dt = (New-Object System.IO.DriveInfo($p.Substring(0, 2) + '\')).DriveType } catch { $dt = $null }
         if ($dt -eq [System.IO.DriveType]::Network) { Exit-CsgBlock ($p + ' is on a network drive; the guard cannot verify where it lands') }
@@ -1092,6 +1095,10 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
     try { $full = ConvertTo-CsgFull $p }
     catch { Exit-CsgBlock ($raw + ' cannot be resolved to a full path (' + $_.Exception.Message + '); the guard cannot verify where it lands') }
     if ($full.StartsWith('\\')) { Exit-CsgBlock ($full + ' is a network or device path; the guard cannot verify where it lands') }
+    # Asked again of the full path, for a spelling the check above did not see a drive in.
+    $dt = $null
+    try { $dt = (New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($full))).DriveType } catch { $dt = $null }
+    if ($dt -eq [System.IO.DriveType]::Network) { Exit-CsgBlock ($full + ' is on a network drive; the guard cannot verify where it lands') }
 
     # Aliases first, before any scope or outside-the-tree exemption.
     $link = Find-CsgLink $full
