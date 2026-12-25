@@ -22,6 +22,11 @@
 - **`coord-handoff.ps1`** refuses a canonical ledger that is not trusted, before the fetch and again after it, and a
   live row whose Repo is not on a local fixed drive (a network share, a removable drive), before anything opens that
   path. The guard judges a target on a network drive as early.
+- **The guard's network drive check covers every spelling of a track's target again.** When the check was moved ahead
+  of the path's expansion (the line above), it was left covering only a full drive path (`Z:\dir\x`), not a
+  drive-relative one (`Z:x`) or one that starts with a single separator (`\x`, on the hook process's own drive). Both
+  are now judged by their drive before the expansion too, and the drive is asked once more of the expanded path. The
+  gap was never released: 0.3.0 asks the expanded path, whatever the spelling.
 - Tests for refusals that had none: network and device paths, targets under a `.git` folder. The hooks' timeout is
   pinned to the 10 seconds the guard's time budget is cut for.
 - **Known limits.**
@@ -30,9 +35,9 @@
     under `src/(auth)/private` that another glob covers is allowed with no word. 0.3.0 reads both the same way. Until it is fixed, read an exclusion with parentheses twice.
   - The check for a mapped network drive has not been run against a real one, in the guard or in `coord-handoff.ps1`:
     the test machine has none, so those rows are UNCHECKED.
-  - Two tests are weaker than the code they cover. The network rows prove the refusal, not that it comes before
-    Windows is asked to expand the path; that order was only read in the code. The timeout row would also accept the
-    text `"10"` in place of the number.
+  - Two tests are weaker than the code they cover. The network and drive rows prove the refusal, and some of them
+    that it names the path unexpanded, not that it comes before Windows is asked to expand the path; that order was
+    only read in the code. The timeout row would also accept the text `"10"` in place of the number.
 
 ## 0.3.0 - 2026-12-16
 
