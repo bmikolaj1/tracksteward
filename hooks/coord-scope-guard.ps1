@@ -100,7 +100,7 @@
 # anchor, or bound rows that do not all hold one valid token, are ambiguity and
 # block.
 #
-# FAILURE POLICY: absence (no index, no trusted ledger, no bound live row, not in
+# FAILURE POLICY: absence (no index, no ledger file, no bound live row, not in
 # a repo) allows silently, with two exceptions: the coordinator-checkout
 # warning (LIMITS, Coordinator), and the midnight rollover: when no
 # row is bound today and yesterday's index exists, a live row of yesterday's
@@ -111,15 +111,22 @@
 # with a warning, and a SessionStart writes its anchor. A ledger this user
 # cannot open (denied, or held with no sharing; the open decides, not File.Exists) and an
 # anchor file that fails to open for any reason but not-found are warned about too, with
-# their own reason; a missing one, and a ledger that is a folder, are absent without one. A malformed or unreadable ledger, a git failure while checking
-# a ledger or finding the target's tree, a dropped anchor that could have bound
+# their own reason; a missing one, and a ledger that is a folder, are absent without one. A ledger that is not
+# trusted (Test-CoordLedgerTrusted: git tracks it or a name that may open as its path, a junction or symlink on its
+# path) is skipped with a warning that says why: at once when its path does not look canonical by file reads or its
+# read fails (step 3 of ORDER, so on every edit of any session in a repo but a coordinator's own), else once a row in it could bind. A malformed or unreadable ledger, a git failure while checking
+# a ledger or finding the target's tree, a tree git names no main checkout for (a worktree
+# of a bare or --separate-git-dir repository), a dropped anchor that could have bound
 # a row when no other anchor binds one, a timeout, the budget running out, an
 # event that cannot be read or parsed, and an unexpected error each allow with a
 # warning. When another anchor binds, a dropped anchor that could have bound a
 # different row (one not holding the bound row's token), or whose layout is
 # unusual, warns and the bound row's scope judges the call. Empty stdin,
 # another event or another tool exits silently.
-# Ambiguity blocks.
+# Ambiguity blocks. A Scope cell that cannot be read in full (ConvertFrom-CoordScope:
+# a brace, a '!' that is not the first character of its item or has nothing after
+# it, an exclusion that cannot be read) puts nothing in
+# scope but the two folders that are always in scope; the refusal says so.
 #
 # OUTPUT PROTOCOL (Claude Code hooks reference, exit codes): block = exit 2, the
 # refusal on stderr, nothing on stdout; warning = exit 0 and exactly one JSON
@@ -168,12 +175,17 @@
 # Drive) and paths that GetFullPath rejects block for a bound track
 # (fail-closed). A row with a blank Cwd whose worktree changes branch is
 # unbound, with no warning. An anchor that is both unusual by file reads and
-# failing in git (a cwd inside a .git folder, a worktree folder left on disk with a
+# failing in git, or in a tree git names no main checkout for (a cwd inside a .git folder, a worktree folder left on disk with a
 # dangling .git file after a prune, an unreadable HEAD) warns on every edit
 # while an index exists for today or yesterday. The coordinator-checkout warning
 # reads the target's folders by file with no network-drive or link check first,
 # so a target on a disconnected mapped drive can stall it until the hook
 # timeout (the edit is allowed, the warning lost; never a block).
+# An exclusion with a stray parenthesis, closing or opening, beside a matched pair
+# ('!src/(auth)/private/**)', '!(src/(auth)/private/**') is not seen as unreadable (ConvertFrom-CoordScope):
+# it matches nothing, so what it was written to protect is allowed silently when
+# another glob covers it. The refusal of a mapped network drive has not been run
+# against a real one.
 # Memory and plans: a bound track may write below
 # <home>\.claude\projects\<any>\memory\ and <home>\.claude\plans\ (home =
 # USERPROFILE, else HOME), checked after the link check like a path outside
@@ -183,13 +195,14 @@
 # linked worktree) whose canonical ledger for today or yesterday is listed in
 # that day's index, the session binds no row by any anchor and its anchor file
 # gets no second line, so a coordinator that cd's into a track worktree stays
-# unbound. When the edit's target lies in a linked worktree (read by file) that
+# unbound. When the edit's target lies in a linked worktree (by file, else by git) that
 # a live row binds by file reads (today's index, else yesterday's), the call
 # allows with the warning that this edit in that track's worktree is NOT
 # guarded; any other target (the coordinator's own ledger, a path outside every
 # tree) allows silently, before any ledger is read. The warning needs the
 # ledger to read canonical by file (Test-CsgPureCanonical) and the target's
-# tree to read by file; otherwise that edit allows silently. A
+# tree to be known, by file or, for a layout the files do not settle, by git (a git
+# failure there, or no main checkout named, warns); otherwise that edit allows silently. A
 # coordinator running in a linked worktree, or with no anchor file, is not
 # recognized as the coordinator and can be bound by a cd into a track worktree
 # (the skill keeps the coordinator in the main checkout).
@@ -271,9 +284,17 @@ function Exit-CsgBlock([string]$Message) {
     Exit-Csg 2
 }
 
-function Exit-CsgGitFailed([string]$What) {
-    Add-CsgWarning ('git failed (' + $What + '); ' + $script:csgNotGuarded)
+# Allow with a warning: which tree a folder belongs to is not known. $Why is a
+# whole phrase (Get-CsgUndecidedText).
+function Exit-CsgUndecided([string]$Why) {
+    Add-CsgWarning ($Why + '; ' + $script:csgNotGuarded)
     Exit-CsgAllow
+}
+
+# Why a tree view is not 'ok': git failed, or it answered and named no main checkout.
+function Get-CsgUndecidedText($Info) {
+    if ($Info.State -eq 'failed') { return ('git failed (' + $Info.Why + ')') }
+    return [string]$Info.Why
 }
 
 # ---------------------------------------------------------------------------
@@ -468,7 +489,9 @@ function Get-CsgNearestDir([string]$Full) {
 # ---------------------------------------------------------------------------
 # Working tree of a folder: { State = none | unresolved | failed | ok; Root;
 # Main; Branch ('' = detached); Linked; Prefix (the folder below Root,
-# '/'-separated, ending in '/', or ''); Why (the git failure, for 'failed') }.
+# '/'-separated, ending in '/', or ''); Why (the git failure, for 'failed'; a
+# whole phrase, for 'unresolved': git answered but no main checkout is known, as
+# in a worktree of a bare or --separate-git-dir repository) }.
 # A timeout ends the run with its warning; a git failure is returned as
 # 'failed' and the caller decides. Cached per folder.
 # ---------------------------------------------------------------------------
@@ -486,6 +509,7 @@ function Get-CsgTreeInfo([string]$Dir) {
     if (-not $main) {
         if ($script:csgGitFail) { $info.State = 'failed'; $info.Why = $script:csgGitFail; return $info }
         $info.State = 'unresolved'
+        $info.Why = 'git names no main checkout for ' + $Dir
         return $info
     }
     $r = & $script:csgGit $Dir @('rev-parse', '--show-toplevel', '--show-prefix')
@@ -661,9 +685,9 @@ function Get-CsgRows($Recs) {
 }
 
 # The git checks of one ledger, run once: canonical for its date, trusted, then
-# read whole. A refused or malformed ledger is skipped with a warning; an
-# untrusted one silently, unless a git call failed while checking it or the ledger
-# cannot be opened (warned, with that reason).
+# read whole. A refused, untrusted or malformed ledger, and one that cannot be
+# opened, is skipped with a warning that holds the reason; one that was missing
+# from the start silently.
 function Test-CsgLedgerUsable($Rec) {
     if ($Rec.Checked) { return $Rec.Usable }
     $Rec.Checked = $true
@@ -684,9 +708,11 @@ function Test-CsgLedgerUsable($Rec) {
     Stop-CsgOnTimeout
     if ($null -eq $t -or -not $t.Ok) {
         if ($script:csgGitFail) { Add-CsgWarning ('git failed (' + $script:csgGitFail + ', checking ledger ' + $e + '); ' + $script:csgNotGuarded) }
-        # A ledger this user cannot open (denied, or held with no sharing) is said, with
-        # its own reason; an untrusted one stays silent.
-        elseif ($t -and $t.Unreadable) { Add-CsgWarning ('ledger ' + $e + ' skipped: ' + [string]$t.Error) }
+        # An untrusted ledger, or one this user cannot open, is said with its reason:
+        # a skipped ledger guards nothing. Only one that was never there stays silent;
+        # one this run already opened, readable or not, and that is gone now, does not.
+        elseif ($null -eq $t) { Add-CsgWarning ('ledger ' + $e + ' skipped: its trust check gave no answer') }
+        elseif (-not $t.Missing -or $Rec.Read) { Add-CsgWarning ('ledger ' + $e + ' skipped: ' + [string]$t.Error) }
         return $false
     }
     if (-not $Rec.Read) { Read-CsgLedgerFile $Rec }
@@ -801,7 +827,9 @@ function Read-CsgAnchorFile([string]$Path) {
 # The branch is HEAD's `ref: refs/heads/<b>`, a bare object id is detached.
 # Anything else (a .git that is a reparse point, no gitdir line, a relative
 # gitdir, another layout, no HEAD, a folder inside .git) is 'unusual', and the
-# caller asks git instead.
+# caller asks git instead. So is a HEAD of refs/heads/.invalid:
+# the fixed text a repository with the reftable ref storage keeps there (no branch
+# can have that name), whose branch only git can tell.
 function Get-CsgPureInfo([string]$Dir) {
     $unusual = [pscustomobject]@{ State = 'unusual'; Root = $null; Main = $null; Branch = ''; Linked = $false }
     if ($Dir -match '(^|\\)\.git(\\|$)') { return $unusual }
@@ -837,6 +865,7 @@ function Get-CsgPureInfo([string]$Dir) {
                 if (-not [System.IO.File]::Exists($head)) { return $unusual }
                 $h = [System.IO.File]::ReadAllText($head).Trim()
                 $branch = ''
+                if ($h -ceq 'ref: refs/heads/.invalid') { return $unusual }
                 if ($h.StartsWith('ref: refs/heads/')) { $branch = $h.Substring(16).Trim() }
                 elseif ($h -notmatch '^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$') { return $unusual }
                 return [pscustomobject]@{ State = 'ok'; Root = (ConvertTo-CsgFull $d); Main = (ConvertTo-CsgFull $main); Branch = $branch; Linked = $linked }
@@ -1005,7 +1034,7 @@ function Add-CsgRollover($Anchors, $TodayRows) {
     if (@(Get-CsgCandidateRecs @(Get-CsgRows $yRecs) @(Get-CsgBestInfos $Anchors)).Count -eq 0) {
         # A dropped anchor that would bind a row of yesterday still warns.
         $why = Get-CsgDroppedWhy $Anchors @(Get-CsgRows $yRecs)
-        if ($why) { Add-CsgWarning ('git failed (' + $why + '); ' + $script:csgNotGuarded) }
+        if ($why) { Add-CsgWarning ($why + '; ' + $script:csgNotGuarded) }
         return
     }
     $yRows = @(Confirm-CsgCandidates $Anchors $yRecs @(Get-CsgBestInfos $Anchors))
@@ -1015,7 +1044,7 @@ function Add-CsgRollover($Anchors, $TodayRows) {
     }
     if (-not $bindsAny) {
         $why = Get-CsgDroppedWhy $Anchors @(Get-CsgRows $yRecs)
-        if ($why) { Add-CsgWarning ('git failed (' + $why + '); ' + $script:csgNotGuarded) }
+        if ($why) { Add-CsgWarning ($why + '; ' + $script:csgNotGuarded) }
         return
     }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -1043,20 +1072,26 @@ function Add-CsgRollover($Anchors, $TodayRows) {
 function Test-CsgTarget($Bound, $TodayRows, $Token) {
     $raw = $script:csgTargetRaw
     $full = $null
+    $p = $raw
     try {
-        $p = $raw
-        if (-not (Test-CsgDrivePath $p) -and -not $p.StartsWith('\\') -and -not $p.StartsWith('//')) {
+        if (-not (Test-CsgDrivePath $p) -and $p -notmatch '\A[\\/]{2}') {
             $base = Get-CsgProp $script:csgEvt 'cwd'
             if (-not $base) { $base = [System.Environment]::CurrentDirectory }
             $p = [System.IO.Path]::Combine($base, $p)
         }
-        $full = ConvertTo-CsgFull $p
     }
     catch { Exit-CsgBlock ($raw + ' cannot be resolved to a full path (' + $_.Exception.Message + '); the guard cannot verify where it lands') }
+    # Both network checks come before GetFullPath, which can open the path to expand
+    # a short name (NAME~1) in it.
+    if ($p -match '\A[\\/]{2}') { Exit-CsgBlock ($p + ' is a network or device path; the guard cannot verify where it lands') }
+    if (Test-CsgDrivePath $p) {
+        $dt = $null
+        try { $dt = (New-Object System.IO.DriveInfo($p.Substring(0, 2) + '\')).DriveType } catch { $dt = $null }
+        if ($dt -eq [System.IO.DriveType]::Network) { Exit-CsgBlock ($p + ' is on a network drive; the guard cannot verify where it lands') }
+    }
+    try { $full = ConvertTo-CsgFull $p }
+    catch { Exit-CsgBlock ($raw + ' cannot be resolved to a full path (' + $_.Exception.Message + '); the guard cannot verify where it lands') }
     if ($full.StartsWith('\\')) { Exit-CsgBlock ($full + ' is a network or device path; the guard cannot verify where it lands') }
-    $dt = $null
-    try { $dt = (New-Object System.IO.DriveInfo([System.IO.Path]::GetPathRoot($full))).DriveType } catch { $dt = $null }
-    if ($dt -eq [System.IO.DriveType]::Network) { Exit-CsgBlock ($full + ' is on a network drive; the guard cannot verify where it lands') }
 
     # Aliases first, before any scope or outside-the-tree exemption.
     $link = Find-CsgLink $full
@@ -1071,8 +1106,7 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
     Assert-CsgTime ('finding the working tree of ' + $dir)
     $t = Get-CsgTreeInfo $dir
     if ($t.State -eq 'none') { Exit-CsgAllow }
-    if ($t.State -eq 'failed') { Exit-CsgGitFailed $t.Why }
-    if ($t.State -ne 'ok') { Exit-CsgGitFailed ('no main worktree found for ' + $dir) }
+    if ($t.State -ne 'ok') { Exit-CsgUndecided (Get-CsgUndecidedText $t) }
     $tail = $full.Substring($dir.Length).TrimStart('\')
     $rel = ($t.Prefix + $tail.Replace('\', '/')).TrimStart('/')
 
@@ -1088,7 +1122,7 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
         # row's Scope, relative to the subagent worktree's root.
         foreach ($e in $Bound) { if (Test-CsgSame $e.Row.Repo $t.Main) { $rule = $e.Row; break } }
     }
-    $crossNote = ''
+    $note = ''
     if (-not $rule) {
         # Another tree: only a second live row with the same token naming its
         # repo and branch, in a usable ledger; two such rows are ambiguity.
@@ -1101,20 +1135,28 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
         if ($cands.Count -ge 2) { Exit-CsgBlock (Format-CsgAmbiguity $cands[0] $cands[1]) }
         if ($cands.Count -eq 1) {
             if ($Token -and $cands[0].Token -and $cands[0].Token -eq $Token) { $rule = $cands[0] }
-            else { $crossNote = ' Track ' + $cands[0].Track + ' names that tree, but this session may write there only if both rows hold the same session id; a Session cell that holds only a name never binds.' }
+            else { $note = ' Track ' + $cands[0].Track + ' names that tree, but this session may write there only if both rows hold the same session id; a Session cell that holds only a name never binds.' }
         }
     }
     if ($rule) {
         # Always in scope, but only in a worktree bound to the acting track.
         if (Test-CoordInScope -Path $rel -Globs @('.claude/handovers/**', '.claude/coordination/**') -IgnoreCase) { Exit-CsgAllow }
-        $globs = Split-CoordScope -Scope @($rule.Scope)
-        if (@($globs).Count -gt 0 -and (Test-CoordInScope -Path $rel -Globs $globs -IgnoreCase)) { Exit-CsgAllow }
+        $scope = ConvertFrom-CoordScope -Scope @($rule.Scope)
+        if (@($scope.Globs).Count -gt 0 -and (Test-CoordInScope -Path $rel -Globs $scope.Globs -IgnoreCase)) { Exit-CsgAllow }
+        $problems = @($scope.Problems)
+        if ($problems.Count -gt 0) {
+            $more = ''
+            if ($problems.Count -gt 3) { $more = '; and ' + ($problems.Count - 3) + ' more' }
+            $note = ' The Scope cell of track ' + $rule.Track + ' cannot be read in full (' + (@($problems | Select-Object -First 3) -join '; ') + $more + '), so nothing but .claude/handovers/ and .claude/coordination/ is in scope until the coordinator fixes the row.'
+        }
     }
     # The refusal names the row whose scope applied, else the first bound row.
     $named = $rule
     if (-not $named) { $named = $Bound[0].Row }
-    $ng = Split-CoordScope -Scope @($named.Scope)
-    Exit-CsgBlock ($full + ' is outside track ' + $named.Track + "'s scope (" + (@($ng) -join ', ') + '). Ask the coordinator to widen the ledger row, or message the owning track; do not edit it.' + $crossNote)
+    $ns = ConvertFrom-CoordScope -Scope @($named.Scope)
+    $shown = @($ns.Globs) -join ', '
+    if (@($ns.Problems).Count -gt 0) { $shown = ([string]$named.Scope).Trim() }   # as written, not '!**'
+    Exit-CsgBlock ($full + ' is outside track ' + $named.Track + "'s scope (" + $shown + '). Ask the coordinator to widen the ledger row, or message the owning track; do not edit it.' + $note)
 }
 
 # ---------------------------------------------------------------------------
@@ -1216,7 +1258,8 @@ function Read-CsgIndexQuiet([string]$Path) {
 }
 
 # A coordinator-checkout session never binds. When the edit's TARGET lies in a
-# linked worktree (its tree read by file, like the pre-binding) that a live row
+# linked worktree (its tree read by file, like the pre-binding; by git when the
+# files do not settle it) that a live row
 # binds by file reads (canonical-looking ledgers of today's index, else
 # yesterday's; no git check, no ledger warning), it warns that this edit is not
 # guarded. A target anywhere else returns before any ledger read.
@@ -1235,6 +1278,13 @@ function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool
         if ($dir) { $ti = Get-CsgPureInfo $dir }
     }
     catch { return }
+    # A layout the files do not settle (a relative gitdir, the reftable HEAD stub):
+    # git is asked, and a git that cannot answer is said, since the edit may land in
+    # a track's worktree.
+    if ($null -ne $ti -and $ti.State -eq 'unusual') {
+        $ti = Get-CsgTreeInfo $dir
+        if ($ti.State -ne 'ok') { Exit-CsgUndecided (Get-CsgUndecidedText $ti) }
+    }
     if ($null -eq $ti -or $ti.State -ne 'ok' -or -not $ti.Linked) { return }
     $infos = @($ti)
     $days = @(@{ Date = $script:csgToday; Entries = @($TodayEntries) })
@@ -1259,14 +1309,14 @@ function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool
     }
 }
 
-# The git failure of an anchor that was dropped (its git view 'failed') although
-# its file-read view could have bound a live row of $Rows (or was unusual);
-# $null when there is none.
+# Why (a whole phrase) an anchor was dropped, its git view 'failed' or
+# 'unresolved', although its file-read view could have bound a live row of $Rows
+# (or was unusual); $null when there is none.
 function Get-CsgDroppedWhy($Anchors, $Rows) {
     foreach ($a in @($Anchors)) {
-        if ($null -eq $a.Info -or $a.Info.State -ne 'failed') { continue }
-        if ($null -eq $a.Pure -or $a.Pure.State -eq 'unusual') { return $a.Info.Why }
-        if (@(Get-CsgCandidateRecs $Rows @($a.Pure)).Count -gt 0) { return $a.Info.Why }
+        if ($null -eq $a.Info -or @('failed', 'unresolved') -notcontains $a.Info.State) { continue }
+        if ($null -eq $a.Pure -or $a.Pure.State -eq 'unusual') { return (Get-CsgUndecidedText $a.Info) }
+        if (@(Get-CsgCandidateRecs $Rows @($a.Pure)).Count -gt 0) { return (Get-CsgUndecidedText $a.Info) }
     }
     return $null
 }
@@ -1288,7 +1338,7 @@ function Invoke-CsgGuard {
     if ($inRepo.Count -eq 0) {
         # An unusual anchor whose git lookup failed leaves the binding undecided.
         $why = Get-CsgDroppedWhy $anchors @()
-        if ($why) { Exit-CsgGitFailed $why }
+        if ($why) { Exit-CsgUndecided $why }
         Exit-CsgAllow
     }
     # A coordinator-checkout session binds nothing (no row, no rollover, no
@@ -1313,7 +1363,7 @@ function Invoke-CsgGuard {
         # An anchor dropped on a git failure that could have bound a row leaves
         # the binding undecided.
         $why = Get-CsgDroppedWhy $anchors $todayAll
-        if ($why) { Exit-CsgGitFailed $why }
+        if ($why) { Exit-CsgUndecided $why }
         if ($ydayExists) { Add-CsgRollover $anchors $todayRows }
         Exit-CsgAllow
     }
@@ -1330,16 +1380,18 @@ function Invoke-CsgGuard {
     $boundIds = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($e in $bound) { [void]$boundIds.Add($e.Row.Id) }
     foreach ($a in $anchors) {
-        if ($null -eq $a.Info -or $a.Info.State -ne 'failed' -or $null -eq $a.Pure) { continue }
+        if ($null -eq $a.Info -or @('failed', 'unresolved') -notcontains $a.Info.State -or $null -eq $a.Pure) { continue }
+        $dropped = 'git names no main checkout for anchor ' + $a.Dir
+        if ($a.Info.State -eq 'failed') { $dropped = 'git failed on anchor ' + $a.Dir + ' (' + $a.Info.Why + ')' }
         if ($a.Pure.State -eq 'unusual') {
-            Add-CsgWarning ('git failed on anchor ' + $a.Dir + ' (' + $a.Info.Why + '), which might bind another track; judged by track ' + $bound[0].Row.Track + "'s scope")
+            Add-CsgWarning ($dropped + ', which might bind another track; judged by track ' + $bound[0].Row.Track + "'s scope")
             continue
         }
         if ($a.Pure.State -ne 'ok') { continue }
         foreach ($row in @(Get-CsgRowHits $todayAll $a.Pure)) {
             if ($boundIds.Contains($row.Id)) { continue }
             if ($token -and $row.Token -and $row.Token -eq $token) { continue }
-            Add-CsgWarning ('git failed on anchor ' + $a.Dir + ' (' + $a.Info.Why + '), which could bind track ' + $row.Track + "; judged by track " + $bound[0].Row.Track + "'s scope")
+            Add-CsgWarning ($dropped + ', which could bind track ' + $row.Track + "; judged by track " + $bound[0].Row.Track + "'s scope")
             break
         }
     }

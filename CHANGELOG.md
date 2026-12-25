@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **A Scope cell that cannot be read in full puts nothing in scope** (`ConvertFrom-CoordScope` in
+  `scripts/coord-common.ps1`). An exclusion could be lost with no word: `!src/{a,b}/**` was split at its comma, and
+  `! docs/**`, `"!docs/**"` or `(!docs/**)` was read as an ordinary glob. Now a brace anywhere, a `!` that is not the
+  first character of its item or has nothing after it, and most exclusions that would not exclude what they seem to (a
+  stray quote or parenthesis, an empty part; the first known limit below is one that is missed) make the whole cell
+  unreadable: the guard refuses every edit except the two folders that are always in scope, and says which item to fix.
+  Braces are not expanded: write one glob per folder; the skill and the brief template now say so. `slot-check.ps1`,
+  `repo-snapshot.ps1` and `coord-get.ps1` read scopes the same way.
+- **A ledger the guard does not trust is now named in a warning** with the reason; it was skipped with no word. A
+  tracked file such as `notes~1.md` no longer makes the ledger untrusted: only a name shaped like a Windows short
+  name of `.claude` or `coordination`, or one inside that folder, does.
+- **Repositories with the reftable ref storage.** Their HEAD file holds a fixed stub instead of the branch, and the
+  guard could miss the track's row and allow the edit. It now asks git, and warns when git cannot answer.
+  The warning for a coordinator session that writes into a track's worktree asks git too when the files do not
+  settle the layout (a relative gitdir, for one).
+- **A tree git names no main checkout for** (a worktree of a bare or `--separate-git-dir` repository) cannot be bound
+  to a row. An edit there was allowed with no word while a ledger is registered; it now warns.
+- **`coord-handoff.ps1`** refuses a canonical ledger that is not trusted, before the fetch and again after it, and a
+  live row whose Repo is not on a local fixed drive (a network share, a removable drive), before anything opens that
+  path. The guard judges a target on a network drive as early.
+- Tests for refusals that had none: network and device paths, targets under a `.git` folder. The hooks' timeout is
+  pinned to the 10 seconds the guard's time budget is cut for.
+- **Known limits.**
+  - A stray parenthesis, closing or opening, is missed when the same exclusion also holds a matched pair:
+    `!src/(auth)/private/**)` and `!(src/(auth)/private/**` are taken as they stand and match nothing, so an edit
+    under `src/(auth)/private` that another glob covers is allowed with no word. 0.3.0 reads both the same way. Until it is fixed, read an exclusion with parentheses twice.
+  - The check for a mapped network drive has not been run against a real one, in the guard or in `coord-handoff.ps1`:
+    the test machine has none, so those rows are UNCHECKED.
+  - Two tests are weaker than the code they cover. The network rows prove the refusal, not that it comes before
+    Windows is asked to expand the path; that order was only read in the code. The timeout row would also accept the
+    text `"10"` in place of the number.
+
 ## 0.3.0 - 2026-12-16
 
 - **`coord-get.ps1`, a new script** (`tests/scripts/coord-get.test.ps1`, a section in

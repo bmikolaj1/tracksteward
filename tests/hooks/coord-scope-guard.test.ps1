@@ -37,7 +37,8 @@
 #      tokens, detached HEAD and unlisted branch (Cwd fallback), duplicate rows,
 #      started-outside limit and warning, 4 KiB + 1 anchor, no removal by age
 #   G3 paths: file_path / notebook_path, relative, new nested folder, case and
-#      separators incl. '!' exclusion, outside every tree, always-allowed folders
+#      separators incl. '!' exclusion, outside every tree, always-allowed folders,
+#      a Scope cell that cannot be read (a brace, a lost '!'), network and device paths, targets under a .git folder
 #   G4 aliases: junction, symlinked file, new file under a link, temp link
 #   G5 index, trust, size: no index (zero git calls), torn / duplicate / past
 #      64 KiB entries, tracked and junctioned ledger, 16 / 78 / 900 KiB, Tracks
@@ -53,6 +54,9 @@
 #   G12 an index this user is denied (icacls deny on the file and its folder) is not "no index": a warning
 #      for today's and for yesterday's, and SessionStart still writes its anchor; UNCHECKED where the deny
 #      does not hide the file from File.Exists
+#   G14 the reftable ref storage: HEAD is a stub, so git is asked for the branch; a git that cannot
+#      read it is a warning, for a track and for the coordinator's own session
+#   G15 a tree git names no main checkout for (a worktree of a --separate-git-dir repository): a warning
 #   S6 plugin wiring: hooks.json shape and launcher (space, brackets, backtick; a
 #      sibling folder is not run), the ..\scripts layout, the off switch, the
 #      anchor policy and pruning, name-only Session cells, no registered ledger
@@ -911,6 +915,45 @@ Invoke-Group 'G3 paths' {
     Test-Allow 'G3-37 scope README.md: control, a Write to <A1>\README.md is allowed' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'README.md') -Tool 'Write')
     Test-Allow 'G3-38 scope README.md: <A1>\README.md plus a final LF reaches the hook as README.md (GetFullPath trims the LF): allowed' (Invoke-Edit -Cwd $wtA1 -Path ((Join-Path $wtA1 'README.md') + [string][char]10) -Tool 'Write')
     Test-Block 'G3-39 scope README.md: control, <A1>\README.md.bak is blocked' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'README.md.bak') -Tool 'Write') @((Get-ScopeTail 'A1' 'README.md'))
+
+    # A Scope cell that cannot be read in full (coord-common C1 holds the full table): nothing is in scope, and the
+    # refusal says so. A brace is one such thing, in an exclusion (it protected nothing) and in a positive glob.
+    $unreadable = @('the Scope cell of track A1 cannot be read in full', 'is in scope until the coordinator fixes the row')
+    $null = Use-Ledger -Rows @((New-LedgerRow 'A1' $repoA 'a1-branch' $wtA1 '**, !secret/{a,b}/**' $tokA1 'running'))
+    foreach ($d in @('secret\a\k.md', 'secret\b\k.md', 'public\k.md')) { Test-Block "G3-42 scope **, !secret/{a,b}/**: $d is refused, and the refusal says to write one glob per folder" (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 $d) -Tool 'Write') @($unreadable + 'write one glob per folder') }
+    $null = Use-Ledger -Rows @((New-LedgerRow 'A1' $repoA 'a1-branch' $wtA1 'docs/**, src/{p,q}/**' $tokA1 'running'))
+    foreach ($d in @('src\p\x.ps1', 'q\x.ps1', 'docs\x.md')) { Test-Block "G3-43 scope docs/**, src/{p,q}/**: $d is refused (a braced positive glob grants nothing)" (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 $d) -Tool 'Write') @($unreadable + 'write one glob per folder') }
+    $null = Use-Ledger -Rows @((New-LedgerRow 'A1' $repoA 'a1-branch' $wtA1 'src/a1/**, ! docs/**' $tokA1 'running'))
+    Test-Block 'G3-45 scope src/a1/**, ! docs/** (a space after the !): docs is refused, and the refusal says the cell cannot be read' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'docs\k.md') -Tool 'Write') $unreadable
+    Test-Block 'G3-46 the same scope: src\a1 is refused as well (nothing is in scope)' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'src\a1\x.ps1') -Tool 'Write') $unreadable
+    Test-Allow 'G3-47 the same scope: .claude/handovers/** stays in scope, so the track can still write its handover' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 '.claude\handovers\h.md') -Tool 'Write')
+
+    # Network and device paths. The host does not exist: without the refusal such a target has no existing folder
+    # and would be allowed. The in-scope file spelled as a device path can only be refused for its spelling.
+    $null = Use-Ledger -Rows @((RowA1), (RowA2))
+    $netHas = @('is a network or device path; the guard cannot verify where it lands')
+    $r = Invoke-Edit -Cwd $wtA1 -Path '\\csg-no-such-host.invalid\share\x.txt' -Tool 'Write'
+    Test-Block 'G3-50 a UNC target is refused' $r $netHas
+    Report ((Test-Ran $r @('block')) -and $r.Ms -lt ($baselineMs + 3400)) 'G3-51 ... without waiting for the host' "took $($r.Ms) ms, limit $($baselineMs + 3400) ms"
+    Test-Block 'G3-52 the same target with forward slashes is refused, and named as it was typed' (Invoke-Edit -Cwd $wtA1 -Path '//csg-no-such-host.invalid/share/x.txt' -Tool 'Write') @('coord-scope-guard: //csg-no-such-host.invalid/share/x.txt is a network or device path')
+    foreach ($pre in @('\\?\', '\\.\')) {
+        Test-Block "G3-53 the in-scope file spelled $pre<A1>\src\a1\x.ps1 is refused" (Invoke-Edit -Cwd $wtA1 -Path ($pre + (Join-Path $wtA1 'src\a1\x.ps1')) -Tool 'Write') $netHas
+    }
+    $netDrive = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Network } | Select-Object -First 1)
+    if ($netDrive.Count) { Test-Block 'G3-54 a target on a mapped network drive is refused' (Invoke-Edit -Cwd $wtA1 -Path ($netDrive[0].Name + 'csg-no~1\x.txt') -Tool 'Write') @('is on a network drive; the guard cannot verify where it lands') }
+    else { Skip 'G3-54 a target on a mapped network drive' 'this machine has no mapped network drive' }
+
+    # A target under a .git folder is judged in the working tree that holds the folder: here the main checkout, which
+    # is not A1's. Asked inside .git, git names no working tree, and the edit would go through with a warning.
+    foreach ($g in @('hooks\pre-commit', 'config', 'worktrees\A1\HEAD', 'new1\new2\x')) {
+        Test-Block "G3-60 a Write to <A main>\.git\$g is refused" (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $repoA ('.git\' + $g)) -Tool 'Write') @($stdScopeTail)
+    }
+    Test-Block 'G3-61 a Write to the .git file of A1 itself is refused (not in its scope)' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 '.git') -Tool 'Write') @($stdScopeTail)
+    # The tree is really the one that holds the .git: a second row of the same session on A main, scope .git/info/**.
+    $mainBranch = (& $realGit -C $repoA rev-parse --abbrev-ref HEAD | Out-String).Trim()
+    $null = Use-Ledger -Rows @((RowA1), (New-LedgerRow 'A1-M' $repoA $mainBranch $repoA '.git/info/**' $tokA1 'running'))
+    Test-Allow 'G3-62 with a row of the same session on A main, scope .git/info/**: <A main>\.git\info\x is allowed (the path is relative to A main)' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $repoA '.git\info\x') -Tool 'Write')
+    Test-Block 'G3-63 the same rows: <A main>\.git\hooks\x is refused by that row' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $repoA '.git\hooks\x') -Tool 'Write') @((Get-ScopeTail 'A1-M' '.git/info/**'))
 }
 
 # ===========================================================================
@@ -991,18 +1034,45 @@ Invoke-Group 'G5 index, trust, size' {
     Set-TestIndex -Date $today -Paths ($many + $ledger)
     Test-Warn 'G5-9 the ledger entry lies past the first 64 KiB of the index: not read, stale-index warning' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')) @(('ledger index ' + (Join-Path $idxDir ($today + '.ledgers')) + ' holds more than 8 ledgers or 64 KiB; only the first 8 are read'))
 
-    # tracked ledger is skipped
-    $null = Use-Ledger -Rows @((RowA1))
+    # tracked ledger is skipped, and the skip is said
+    $lp = Use-Ledger -Rows @((RowA1))
     $rel = '.claude/coordination/' + $today + '.md'
     try {
         Invoke-HookTestGit $repoA @('add', '-f', '--', $rel)
         Invoke-HookTestGit $repoA @('-c', 'core.autocrlf=false', 'commit', '--quiet', '-m', 'track the ledger')
-        Test-Allow 'G5-10 a tracked ledger is skipped: out-of-scope path allowed' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt'))
+        Test-Warn 'G5-10 a tracked ledger is skipped: out-of-scope path allowed, with a warning that says why' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')) @(('ledger ' + $lp + ' skipped: git tracks ' + $rel))
     }
     finally {
         & git -C $repoA rm --cached --quiet -- $rel 2>$null | Out-Null
         & git -C $repoA -c core.autocrlf=false commit --quiet -m 'untrack the ledger' 2>$null | Out-Null
     }
+
+    # a tracked file whose name only looks like an 8.3 name leaves the guard on; a real alias of the folder does not, and is said
+    $lp = Use-Ledger -Rows @((RowA1))
+    try {
+        Set-CoordFile $repoA 'notes~1.md' "note`n"
+        Invoke-HookTestGit $repoA @('-c', 'core.autocrlf=false', 'add', '--', 'notes~1.md')
+        Test-Block 'G5-19 git tracks notes~1.md: the ledger is still used, an out-of-scope path is blocked' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')) @($stdScopeTail)
+        $blob = (& $realGit -C $repoA rev-parse ':README.md' | Out-String).Trim()
+        Invoke-HookTestGit $repoA @('update-index', '--add', '--cacheinfo', ('100644,' + $blob + ',.claude/coordi~1/x.md'))
+        Test-Warn 'G5-20 git tracks .claude/coordi~1/x.md: the ledger is skipped, with a warning that says why' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')) @(('ledger ' + $lp + ' skipped: git tracks .claude/coordi~1/x.md'))
+    }
+    finally {
+        & git -C $repoA rm --cached --quiet --ignore-unmatch -- 'notes~1.md' '.claude/coordi~1/x.md' 2>$null | Out-Null
+        Remove-Item -LiteralPath (Join-Path $repoA 'notes~1.md') -Force -ErrorAction SilentlyContinue
+    }
+    $lp = Use-Ledger -Rows @((RowA1))
+    Remove-Item -LiteralPath $lp -Force
+    Test-Allow 'G5-21 a listed ledger that is missing is no ledger: out-of-scope path allowed' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt'))
+
+    # a ledger whose rows this run has read, gone before the trust check: said, not silent (the stub git deletes it)
+    $lp = Use-Ledger -Rows @((RowA1))
+    $stubDel = Join-Path $stubRoot 'deleter'
+    [void][IO.Directory]::CreateDirectory($stubDel)
+    [System.IO.File]::WriteAllText((Join-Path $stubDel 'git.cmd'), "@echo off`r`nif exist `"%CSG_DEL%`" del /q `"%CSG_DEL%`"`r`n`"%CSG_REAL%`" %*`r`nexit /b %ERRORLEVEL%`r`n", (New-Object System.Text.ASCIIEncoding))
+    Test-Warn 'G5-22 the ledger is deleted between its read and the trust check: allowed with a warning' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -StubDir $stubDel -ExtraEnv @{ CSG_REAL = $realGit; CSG_DEL = $lp }) @(('ledger ' + $lp + ' skipped: no ledger file there'))
+    $lp = Use-Ledger -Rows @((RowA1), '| A9 | too few cells |')
+    Test-Warn 'G5-23 the same with a ledger whose Tracks table is malformed (no row was read): allowed with a warning' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -StubDir $stubDel -ExtraEnv @{ CSG_REAL = $realGit; CSG_DEL = $lp }) @(('ledger ' + $lp + ' skipped: no ledger file there'))
 
     # a ledger behind a junctioned .claude\coordination is skipped
     $null = Use-Ledger -Rows @((RowA1))
@@ -1013,9 +1083,9 @@ Invoke-Group 'G5 index, trust, size' {
         Move-Item -LiteralPath $cd -Destination $real
         $moved = $true
         if (New-TestJunction $cd $real) {
-            # skipped silently (a trust rule) or with the not-canonical warning (git resolves the junction first); never a block
+            # the reason differs (a trust rule, or not canonical when git resolves the junction first); it is always said
             $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')
-            Report (Test-Ran $r @('allow', 'warn')) 'G5-11 .claude\coordination is a junction: the listed ledger is skipped (allowed; a skipped warning is fine)' ("kind=$((Get-Verdict $r).Kind) code=$($r.Code) stderr=$($r.Err)")
+            Test-Warn 'G5-11 .claude\coordination is a junction: the listed ledger is skipped, with a warning' $r @('ledger ', ' skipped: ')
             Remove-TestLink $cd
         }
         else { Skip 'G5-11 junctioned .claude\coordination' 'New-Item -ItemType Junction failed here' }
@@ -1458,6 +1528,8 @@ Invoke-Group 'G11 round-1 fixes' {
         $failR1 = @{ CSG_REAL = $realGit; CSG_FAIL_MATCH = $wtR1; CSG_FAIL_MATCH2 = $wtR1.Replace('\', '/') }
         Test-Warn 'R1-3 the ONLY anchor is a relative-gitdir worktree whose git calls fail (cwd in a plain folder): exit 0 with the git-failed warning, never a silent allow' (Invoke-Edit -Cwd $plain -Path (Join-Path $wtR1 'other\x.txt') -Tool 'Write' -Session 'sa-r1u' -StubDir $stubGeneric -ExtraEnv $failR1) @('git failed (', '); this edit is NOT guarded')
         Test-Block 'R1-4 control: the same call with healthy git binds R1 through the unusual layout and blocks' (Invoke-Edit -Cwd $plain -Path (Join-Path $wtR1 'other\x.txt') -Tool 'Write' -Session 'sa-r1u') @((Get-ScopeTail 'R1' 'src/r1/**'))
+        $null = Write-AnchorFile 'sa-r1c' @($repoA)
+        Test-Warn 'R1-5 a coordinator session writing into the relative-gitdir worktree: the NOT guarded warning names R1' (Invoke-Edit -Cwd $repoA -Path (Join-Path $wtR1 'other\x.txt') -Tool 'Write' -Session 'sa-r1c' -ProjectDir $repoA) @("this edit in track R1's worktree is NOT guarded")
         Test-Warn 'T2-1 anchor file = the failing relative-gitdir worktree, cwd A2 healthy: judged by A2, the warning says the anchor might bind another track' (Invoke-Edit -Cwd $wtA2 -Path (Join-Path $wtA2 'src\a2\x.ps1') -Tool 'Write' -Session 'sa-r1u' -StubDir $stubGeneric -ExtraEnv $failR1) @('git failed on anchor ', 'which might bind another track', "judged by track A2's scope")
         Test-Block 'T2-2 the same call with an out-of-scope A2 path is blocked by the A2 scope' (Invoke-Edit -Cwd $wtA2 -Path (Join-Path $wtA2 'other\x.txt') -Tool 'Write' -Session 'sa-r1u' -StubDir $stubGeneric -ExtraEnv $failR1) @((Get-ScopeTail 'A2' 'src/a2/**'))
     }
@@ -1516,9 +1588,9 @@ Invoke-Group 'S6 plugin wiring' {
         if ([string]$c.type -cne 'command' -or [string]$c.command -cne 'powershell.exe') { $shapeOk = $false; $why = 'type or command' }
         elseif (($a -join [string][char]0) -cne ($expectArgs -join [string][char]0)) { $shapeOk = $false; $why = 'args: ' + ($a -join ' ') }
         elseif ($c.PSObject.Properties['shell']) { $shapeOk = $false; $why = 'a shell property (the exec form ignores it, and a -Command string would lose exit code 2)' }
-        elseif ($null -eq $c.timeout -or [int]$c.timeout -lt 1 -or [int]$c.timeout -gt 30) { $shapeOk = $false; $why = 'timeout' }
+        elseif ([string]$c.timeout -cne '10') { $shapeOk = $false; $why = 'timeout ' + [string]$c.timeout + ' (the guard budget is cut for 10 s: 8500 ms less the start, in the script)' }
     }
-    Report $shapeOk 'S6-4 both hooks run powershell.exe -NoProfile -ExecutionPolicy Bypass -Command <the escaped, exit-forwarding launcher> (exec form, no shell key, timeout 1..30)' $why
+    Report $shapeOk 'S6-4 both hooks run powershell.exe -NoProfile -ExecutionPolicy Bypass -Command <the escaped, exit-forwarding launcher> (exec form, no shell key, timeout exactly 10)' $why
     $nonAscii = @($hjBytes | Where-Object { $_ -gt 127 }).Count
     Report ($hjBytes.Count -gt 0 -and $nonAscii -eq 0) 'S6-5 hooks.json is ASCII' "non-ASCII bytes: $nonAscii"
     Report (Test-Path -LiteralPath (Join-Path $repoRoot 'hooks\coord-scope-guard.ps1')) 'S6-6 the script hooks.json names exists in the repo' ''
@@ -1759,6 +1831,91 @@ Invoke-Group 'G13 denied ledger and anchor' {
     Test-Block 'G13-4 control: the deny removed, the anchor binds A1 and the edit is blocked' (Invoke-Edit -Cwd $repoA -Path $outPath -Session 'sa-g13' -ProjectDir $repoA) @($stdScopeTail)
     Remove-Item -LiteralPath $af -Force
     Test-Allow 'G13-5 an anchor file that does not exist: no warning, nothing bound by it' (Invoke-Edit -Cwd $repoA -Path $outPath -Session 'sa-g13' -ProjectDir $repoA)
+}
+
+# ===========================================================================
+# G14 the reftable ref storage: HEAD is a stub, only git knows the branch
+# ===========================================================================
+# A repository with extensions.refstorage=reftable keeps HEAD as the fixed text "ref: refs/heads/.invalid". A git that
+# can create one is newer than the floor of this suite, so the layout is made by hand: the worktree's HEAD holds the
+# stub text, and a stub git.cmd answers `worktree list` with the list the real git printed before that.
+Invoke-Group 'G14 reftable HEAD' {
+    $wtRT = Join-Path $root 'wt\RT'
+    $stubRt = Join-Path $stubRoot 'reftable'
+    [void][IO.Directory]::CreateDirectory($stubRt)
+    [System.IO.File]::WriteAllText((Join-Path $stubRt 'git.cmd'), (@(
+        '@echo off',
+        'echo %* | findstr /L /C:"worktree list" >nul',
+        'if errorlevel 1 goto run',
+        'type "%CSG_WTLIST%"',
+        'exit /b 0',
+        ':run',
+        '"%CSG_REAL%" %*',
+        'exit /b %ERRORLEVEL%',
+        '') -join "`r`n"), (New-Object System.Text.ASCIIEncoding))
+    try {
+        New-HookTestWorktree -Repo $repoA -Path $wtRT -Branch 'rt-branch'
+        $gd = ([System.IO.File]::ReadAllText((Join-Path $wtRT '.git'))).Trim().Substring(8).Trim().Replace('/', '\')
+        $wtList = Join-Path $root 'rt-worktrees.txt'
+        [System.IO.File]::WriteAllText($wtList, ((@(& $realGit -C $repoA worktree list --porcelain) -join "`n") + "`n"), $utf8)
+        [System.IO.File]::WriteAllText((Join-Path $gd 'HEAD'), "ref: refs/heads/.invalid`n", $utf8)
+        Report ([System.IO.File]::ReadAllText($wtList).Contains('branch refs/heads/rt-branch')) 'G14-0 fixture: the saved list names the branch, HEAD holds only the stub' ''
+        $rtEnv = @{ CSG_REAL = $realGit; CSG_WTLIST = $wtList }
+        $rowRT = New-LedgerRow 'RT' $repoA 'rt-branch' '' 'src/rt/**' ($idp + 'c4c4c4c4') 'running'
+        $null = Use-Ledger -Rows @($rowRT)
+        $outRT = Join-Path $wtRT 'other\x.txt'
+        Test-Block 'G14-1 a row with no Cwd, bound by the branch only git can name: an out-of-scope path is blocked' (Invoke-Edit -Cwd $wtRT -Path $outRT -Tool 'Write' -StubDir $stubRt -ExtraEnv $rtEnv) @((Get-ScopeTail 'RT' 'src/rt/**'))
+        Test-Allow 'G14-2 the same row: an in-scope path is allowed' (Invoke-Edit -Cwd $wtRT -Path (Join-Path $wtRT 'src\rt\x.txt') -Tool 'Write' -StubDir $stubRt -ExtraEnv $rtEnv)
+        $rtFail = @{ CSG_REAL = $realGit; CSG_FAIL_MATCH = $wtRT; CSG_FAIL_MATCH2 = $wtRT.Replace('\', '/') }
+        Test-Warn 'G14-3 a git that cannot read the repository (one older than reftable): allowed with the git-failed warning, never silently' (Invoke-Edit -Cwd $wtRT -Path $outRT -Tool 'Write' -StubDir $stubGeneric -ExtraEnv $rtFail) @('git failed (', '); this edit is NOT guarded')
+        # the coordinator's checkout: the warning about an edit in a track's worktree
+        $null = Write-AnchorFile 'sa-rt' @($repoA)
+        Test-Warn 'G14-4 a coordinator session writing into that worktree (row with no Cwd): the NOT guarded warning names RT' (Invoke-Edit -Cwd $repoA -Path $outRT -Tool 'Write' -Session 'sa-rt' -ProjectDir $repoA -StubDir $stubRt -ExtraEnv $rtEnv) @("this edit in track RT's worktree is NOT guarded")
+        Test-Warn 'G14-5 the same with a git that cannot read it: a git-failed warning, never silent' (Invoke-Edit -Cwd $repoA -Path $outRT -Tool 'Write' -Session 'sa-rt' -ProjectDir $repoA -StubDir $stubGeneric -ExtraEnv $rtFail) @('git failed (', '); this edit is NOT guarded')
+        $null = Use-Ledger -Rows @((New-LedgerRow 'RT' $repoA 'rt-branch' $wtRT 'src/rt/**' ($idp + 'c4c4c4c4') 'running'))
+        $null = Write-AnchorFile 'sa-rt' @($repoA)
+        Test-Warn 'G14-6 control: the same coordinator write with the row''s Cwd filled warns too' (Invoke-Edit -Cwd $repoA -Path $outRT -Tool 'Write' -Session 'sa-rt' -ProjectDir $repoA -StubDir $stubRt -ExtraEnv $rtEnv) @("this edit in track RT's worktree is NOT guarded")
+        # in a real reftable repository the main checkout's HEAD is a stub as well
+        $mainHead = Join-Path $repoA '.git\HEAD'
+        $mainHeadText = [System.IO.File]::ReadAllText($mainHead)
+        try {
+            [System.IO.File]::WriteAllText($mainHead, "ref: refs/heads/.invalid`n", $utf8)
+            Test-Warn 'G14-7 both HEADs are stubs: the coordinator session is still recognized, its write into RT warns' (Invoke-Edit -Cwd $repoA -Path $outRT -Tool 'Write' -Session 'sa-rt' -ProjectDir $repoA -StubDir $stubRt -ExtraEnv $rtEnv) @("this session was opened on the coordinator's checkout", "this edit in track RT's worktree is NOT guarded")
+            Test-Block 'G14-8 both HEADs are stubs: the track in RT is still bound, an out-of-scope path is blocked' (Invoke-Edit -Cwd $wtRT -Path $outRT -Tool 'Write' -StubDir $stubRt -ExtraEnv $rtEnv) @((Get-ScopeTail 'RT' 'src/rt/**'))
+        }
+        finally { [System.IO.File]::WriteAllText($mainHead, $mainHeadText, $utf8) }
+    }
+    finally {
+        & git -C $repoA worktree remove --force $wtRT 2>$null | Out-Null
+        if (Test-Path -LiteralPath $wtRT) { Remove-Item -LiteralPath $wtRT -Recurse -Force -ErrorAction SilentlyContinue; & git -C $repoA worktree prune 2>$null | Out-Null }
+    }
+}
+
+# ===========================================================================
+# G15 a tree git names no main checkout for: git answers, and nothing can be bound
+# ===========================================================================
+Invoke-Group 'G15 no main checkout' {
+    $sepMain = Join-Path $root 'sep-main'
+    $sepWt = Join-Path $root 'sep-wt'
+    & $realGit -c init.defaultBranch=main init --quiet --separate-git-dir (Join-Path $root 'sep-gitdir') $sepMain 2>$null | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $sepMain 'f.txt'), "f`n", $utf8)
+    & $realGit -C $sepMain -c core.autocrlf=false add -A 2>$null | Out-Null
+    & $realGit -C $sepMain -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=NUL commit --quiet -m sep 2>$null | Out-Null
+    & $realGit -C $sepMain worktree add --quiet -b sep-branch $sepWt 2>$null | Out-Null
+    & $realGit -C $sepWt worktree list --porcelain 2>$null | Out-Null
+    Report ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $sepWt 'f.txt'))) 'G15-0 fixture: a worktree of a --separate-git-dir repository, where git worktree list succeeds' "exit $LASTEXITCODE"
+    $noMain = 'git names no main checkout for '
+    $null = Use-Ledger -Rows @((RowA1), (RowA2))
+    Test-Warn 'G15-1 the only anchor is that worktree: allowed with a warning, never silently' (Invoke-Edit -Cwd $sepWt -Path (Join-Path $sepWt 'x.txt') -Tool 'Write') @($noMain, '; this edit is NOT guarded')
+    $null = Write-AnchorFile 'sa-sep' @($wtA1)
+    Test-Warn 'G15-2 anchor A1, cwd in that worktree: an in-scope A1 path is allowed, the warning says the cwd might bind another track' (Invoke-Edit -Cwd $sepWt -Path (Join-Path $wtA1 'src\a1\x.ps1') -Tool 'Write' -Session 'sa-sep') @(($noMain + 'anchor '), 'which might bind another track', "judged by track A1's scope")
+    Test-Block 'G15-3 the same with an out-of-scope A1 path: blocked by the A1 scope' (Invoke-Edit -Cwd $sepWt -Path (Join-Path $wtA1 'other\x.txt') -Tool 'Write' -Session 'sa-sep') @($stdScopeTail)
+    $null = Write-AnchorFile 'sa-sepc' @($repoA)
+    $r = Invoke-Edit -Cwd $repoA -Path (Join-Path $sepWt 'x.txt') -Tool 'Write' -Session 'sa-sepc' -ProjectDir $repoA
+    Test-Warn 'G15-4 a coordinator session writing into that worktree: a warning' $r @($noMain, '; this edit is NOT guarded')
+    Report (-not ([string]$r.Out).Contains('git failed')) 'G15-5 ... which does not say git failed' (Get-Tail $r.Out)
+    Reset-State
+    Test-Allow 'G15-6 control: with no index the same edit is a silent allow' (Invoke-Edit -Cwd $sepWt -Path (Join-Path $sepWt 'x.txt') -Tool 'Write')
 }
 
 # ===========================================================================

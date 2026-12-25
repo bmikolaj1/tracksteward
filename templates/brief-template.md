@@ -9,7 +9,7 @@ ACK shows a pointer line that went nowhere, and every later message carries the 
 
 Two kinds of slot. `{...}` is the coordinator's: replace every one before saving (delete the CROSS-REPO
 block and the SUPERSEDES line unless they apply); a brief that still has one of the template's own slots
-is not sent (braces inside the text you fill in, such as a glob or a command, are fine unless they spell one of these slots). `<...>` is filled when that line is
+is not sent (braces inside the text you fill in, such as in a command, are fine unless they spell one of these slots; a Scope cell takes no braces, write one glob per folder). `<...>` is filled when that line is
 used (a PR number, a sha, a time) and stays as written in the file. Assert only what you verified just now;
 ask for what the track owns. Write PRs as `#12`, never as links. Quote the user verbatim; if they gave no words for this track, delete that sentence.
 
