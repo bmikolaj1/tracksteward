@@ -34,7 +34,10 @@
 #      refused for that; on a fixed drive, a copy elsewhere, such as a linked
 #      worktree's stale one, is refused naming the canonical path, and one whose
 #      check cannot decide (no main root found) is refused as "cannot tell
-#      whether ... is canonical". Any other path (a scratch ledger) is not
+#      whether ... is canonical". It must also pass the scope guard's trust
+#      rules (Test-CoordLedgerTrusted, run under the lock in steps 2 and 5: a few git
+#      calls with no timeout), so one that git tracks is refused. Any
+#      other path (a scratch ledger) is not
 #      checked. The ledger is never registered here.
 #   2. Under the lock coord-log.ps1 takes (<ledger>.coord-log.lock), the
 #      ledger is read ONCE and kept as the snapshot (UTF-8, a BOM kept as
@@ -61,7 +64,8 @@
 #      (ConvertTo-CoordRootedPath); a relative cell (.\x, ..\x), a drive-relative
 #      one (C:x), a bare folder name, a drive root, or a path holding , ; ( or )
 #      is refused, "row <track>: Repo '<cell>' is not a full path". The cell
-#      must be an existing folder and the top level of a git working tree
+#      must be on a local fixed drive (Test-CoordLocalFixedPath on its drive, checked
+#      before anything opens the path), must be an existing folder and the top level of a git working tree
 #      (git rev-parse --is-inside-work-tree is true and --show-prefix is empty,
 #      so the spelling does not matter: a junction is fine, and so is a subst
 #      drive whose repo is below its root; a folder inside another repo, or its
@@ -116,9 +120,8 @@
 # script from a shell where they are unset. An inherited GIT_DIR (git sets
 # it when it runs a hook) breaks the run: an absolute one makes every Repo cell and,
 # when -Ledger is omitted, the current folder be read through that one repository; a relative one is
-# resolved under each folder git is run in, where it usually names no repository. A Repo cell on a network share is checked for existence and probed
-# with git (step 3) and fetched (step 4) with no timeout, so an unreachable server can stall the run
-# there (no lock is held then). GIT_TERMINAL_PROMPT=0 stops git's own terminal
+# resolved under each folder git is run in, where it usually names no repository. A Repo cell that is a
+# junction to a network share is not seen as one. GIT_TERMINAL_PROMPT=0 stops git's own terminal
 # prompt only: an ssh passphrase prompt or a credential-manager window can
 # still wait for an answer. Step 6 keeps one "before that" level; the Log's
 # HANDOFF lines keep the rest.
@@ -238,6 +241,7 @@ if (-not $hasDir) { Exit-NotWritten $noLedger }
 
 # A path shaped like today's canonical ledger must be it (a linked worktree's
 # copy is refused). The handoff never registers (CHECKLIST (2)).
+$isCanon = $false
 $today = Get-CoordToday
 $shape = '(?i)\\\.claude\\coordination\\'
 if (-not (Test-CoordWindows)) {
@@ -250,6 +254,7 @@ if ($Ledger -match ($shape + [regex]::Escape($today) + '\.md$')) {
         if ($canon.Undecided) { Exit-NotWritten "cannot tell whether $Ledger is canonical: $($canon.Error)" }
         Exit-NotWritten $canon.Error
     }
+    $isCanon = $true
 }
 
 # ---- 2. the snapshot, under the lock ------------------------------------------
@@ -260,6 +265,13 @@ try {
     $script:lock = $taken.Lock
     if (-not $taken.Ok) { Exit-NotWritten $taken.Error }
     if (-not (Test-Path -LiteralPath $Ledger -PathType Leaf)) { Exit-NotWritten $noLedger }
+    # The scope guard's trust rules: a ledger that came with the repo is not the
+    # coordinator's. Under the lock, so a swap that briefly leaves no file cannot make
+    # the check look at nothing.
+    if ($isCanon) {
+        $trust = Test-CoordLedgerTrusted -Path $Ledger
+        if (-not $trust.Ok) { Exit-NotWritten "the ledger $Ledger is not trusted: $($trust.Error)" }
+    }
     $snap = Read-CoordLedgerFile -Path $Ledger
     if (-not $snap.Ok) { Exit-NotWritten $snap.Error }
 }
@@ -345,6 +357,14 @@ $repoIndex = New-Object 'System.Collections.Generic.Dictionary[string,int]' (Get
 $rowRepo = New-Object System.Collections.Generic.List[int]
 foreach ($row in $live) {
     $cell = ([string]$row.Repo).Trim()
+    # Before anything touches the path: opening a network path can stall, and it signs this
+    # user in to whatever server the cell names. The cell is judged as written, by its
+    # drive, since making a full path of it can already open it (to expand a short name).
+    if ($cell.StartsWith('\\')) { Exit-NotWritten "row $(Get-TrackName $row): Repo '$cell' is not on a local fixed drive (a network or device path)" }
+    if ($cell -match '^[A-Za-z]:[\\/]') {
+        $fixed = Test-CoordLocalFixedPath ($cell.Substring(0, 2) + '\')
+        if (-not $fixed.Ok) { Exit-NotWritten "row $(Get-TrackName $row): Repo '$cell' is not on a local fixed drive (drive type $($fixed.Type))" }
+    }
     $full = ConvertTo-CoordRootedPath $cell
     if (-not $full) { Exit-NotWritten "row $(Get-TrackName $row): Repo '$cell' is not a full path (a rooted path below a drive root, with no , ; ( or ))" }
     if (-not (Test-Path -LiteralPath $full -PathType Container)) { Exit-NotWritten "row $(Get-TrackName $row): Repo '$cell' is not an existing folder; nothing can be fetched for it" }
@@ -402,6 +422,11 @@ try {
     # The link check first: a Test-Path before it would stat the link's target.
     if (Test-CoordLeafIsLink $Ledger) { Exit-NotWritten "the ledger $Ledger is a symbolic link or another reparse point" }
     if (-not (Test-Path -LiteralPath $Ledger -PathType Leaf)) { Exit-NotWritten "no ledger at $Ledger any more (moved away during the fetch?)" }
+    # Trusted before the fetch is not trusted now: the ledger may have been staged since.
+    if ($isCanon) {
+        $trust = Test-CoordLedgerTrusted -Path $Ledger
+        if (-not $trust.Ok) { Exit-NotWritten "the ledger $Ledger is not trusted any more: $($trust.Error)" }
+    }
     # Raw bytes, before any decoding: a change that no longer decodes is still
     # a change during the fetch.
     try { $againBytes = [System.IO.File]::ReadAllBytes($Ledger) }

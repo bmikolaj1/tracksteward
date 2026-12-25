@@ -702,22 +702,39 @@ function Register-CoordLedger {
     finally { $lock.Dispose() }
 }
 
-# The trust rules for a ledger, implemented once here for the scope guard and
-# coord-brief.ps1 -Check: the ledger sits in
+# Whether a path git lists (from the top of the repo, '/' separated) can open as
+# .claude, .claude/coordination or a file in it through an NTFS short name. The
+# short name of a long one starts with its first letters, a leading dot dropped:
+# .claude -> CLAUDE~1, or CL and four hex digits and ~1 once a few names collide;
+# coordination -> COORDI~1 or CO....~1. So: a first component cl...~<digit>; a
+# second one co...~<digit> below .claude; any ~<digit> name inside
+# .claude/coordination. That is wider than the short names themselves (a root
+# clips~1.md counts too). Every other ~<digit> name (notes~1.md) is another file.
+# git prints a path with a non-ASCII character in double quotes: the leading
+# quote is dropped first.
+function Test-CoordShortNameAlias([string]$Path) {
+    $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    return [regex]::IsMatch($Path.TrimStart('"'), '\A(?:cl[^/]*~[0-9]|\.claude/co[^/]*~[0-9]|\.claude/coordination/[^/]*~[0-9])', $opt)
+}
+
+# The trust rules for a ledger, implemented once here for the scope guard,
+# coord-handoff.ps1 and coord-brief.ps1 -Check: the ledger sits in
 # <main root>/.claude/coordination (main root = Get-CoordMainRoot of its folder); git names that main root as
 # its own top level; the ledger is an existing regular file, not a reparse
 # point; .claude and .claude/coordination exist and are no junction or
 # symlink; and `git --icase-pathspecs ls-files -s` over .claude,
 # .claude/coordination, the ledger and (on Windows) the two 8.3-alias globs
 # exits 0 and lists none of those three paths (any case) and (on Windows) no
-# path with an 8.3-style component (`~` and a digit). Any git failure is "not
+# path whose 8.3-style component (`~` and a digit) can open as one of them
+# (Test-CoordShortNameAlias). Any git failure is "not
 # trusted" (fails closed). Paths compare as Get-CoordPathComparison says.
 # The ledger file's own attributes are read before anything opens it, so a link AT the
 # ledger path is not followed by that open (a folder in its path, .claude or coordination,
 # is checked after it, as before, and when the attribute read itself fails the open
 # goes ahead and the check at the end catches a link); a ledger that cannot be opened
-# (denied, held with no sharing) is not trusted, with Unreadable = $true. Returns
-# { Ok; Error } and, for that case only, Unreadable.
+# (denied, held with no sharing) is not trusted, with Unreadable = $true, and one that is
+# not there (missing, or a folder) with Missing = $true. Returns
+# { Ok; Error } and, for those two cases only, Unreadable or Missing.
 function Test-CoordLedgerTrusted {
     param([string]$Path, [scriptblock]$Git = $null)
     try { $full = [System.IO.Path]::GetFullPath($Path) }
@@ -750,7 +767,7 @@ function Test-CoordLedgerTrusted {
     # tell "cannot look" from "not trusted".
     $state = Get-CoordFileState $full
     if ($state -eq 'missing' -or ($state -eq 'unreadable' -and [System.IO.Directory]::Exists($full))) {
-        return [pscustomobject]@{ Ok = $false; Error = 'no ledger file there (missing, or a folder)' }
+        return [pscustomobject]@{ Ok = $false; Missing = $true; Error = 'no ledger file there (missing, or a folder)' }
     }
     if ($state -eq 'unreadable') {
         return [pscustomobject]@{ Ok = $false; Unreadable = $true; Error = "cannot read the ledger ${full} (access denied, or the open failed)" }
@@ -776,7 +793,7 @@ function Test-CoordLedgerTrusted {
         }
         # A path with an 8.3-style component (CLAUDE~1, COORDI~1) may open as
         # .claude\coordination on NTFS: fail closed.
-        if ($win -and $enPath -match '(^|/)[^/]*~[0-9]') { return [pscustomobject]@{ Ok = $false; Error = "git tracks $enPath, an 8.3-style name that may open as .claude\coordination" } }
+        if ($win -and (Test-CoordShortNameAlias $enPath)) { return [pscustomobject]@{ Ok = $false; Error = "git tracks $enPath, an 8.3-style name that may open as .claude\coordination" } }
     }
     return [pscustomobject]@{ Ok = $true; Error = $null }
 }
@@ -1030,16 +1047,39 @@ function Test-CoordLocalFixedPath([string]$FullPath) {
     return [pscustomobject]@{ Ok = $true; Type = 'Local' }
 }
 
-# Scope cell or -Scope argument -> globs. Separators: comma, semicolon,
-# whitespace. Backticks removed; backslashes become '/'; a leading './' or '/'
-# is dropped; a trailing '/' means everything below ('dir/' = 'dir/**').
-function Split-CoordScope {
+# Scope cell or -Scope argument -> { Globs; Problems }. Separators: comma,
+# semicolon, whitespace. Backticks removed; backslashes become '/'; a leading './'
+# or '/' is dropped; a trailing '/' means everything below ('dir/' = 'dir/**').
+# Problems says which items cannot be read:
+#   - an item with a brace: braces are not expanded, and one split at its comma
+#     would lose an exclusion or grant something else. One glob per folder; a
+#     folder whose own name holds a brace is written with '?' or '*';
+#   - a '!' anywhere but at the start of an item, or with nothing after it (a
+#     space after the '!' too), and the full-width '!' (U+FF01) anywhere;
+#   - an exclusion that would not exclude what it seems to: an empty part, a part
+#     ending in a dot ('.' and '..' too), one of : " < > |, a control or invisible
+#     character, a single quote at either end, parentheses round the whole of it,
+#     or a parenthesis that is only opened or only closed (known limit: missed
+#     when the same item also holds a matched pair, '!src/(auth)/private/**)';
+#     that exclusion then matches nothing, with no word).
+# Such an item, dropped or taken as it stands, could let through what an
+# exclusion was written to protect, so with any problem Globs is '!**' alone:
+# nothing is in scope then, for every caller, and no other glob is matched.
+# Not seen as a problem: '[ab]' is literal text (a folder can be called [id]);
+# '!dir' excludes that one path, not what is below it; a space inside a name
+# ends the item.
+function ConvertFrom-CoordScope {
     param([string[]]$Scope)
     $globs = New-Object System.Collections.Generic.List[string]
+    $problems = New-Object System.Collections.Generic.List[string]
     foreach ($s in $Scope) {
-        foreach ($g in ([string]$s -replace '`', '') -split '[,;\s]+') {
-            if (-not $g) { continue }
-            $neg = $g.StartsWith('!')
+        foreach ($token in ([string]$s -replace '`', '') -split '[,;\s]+') {
+            if (-not $token) { continue }
+            $shown = $token
+            if ($shown.Length -gt 80) { $shown = $shown.Substring(0, 77) + '...' }
+            if ($token.IndexOf('{') -ge 0 -or $token.IndexOf('}') -ge 0) { $problems.Add("'$shown': braces are not read, write one glob per folder (and ? for a brace in a name)"); continue }
+            $neg = $token.StartsWith('!')
+            $g = $token
             if ($neg) { $g = $g.Substring(1) }
             # Not verified off Windows. There a '\' may be a literal character
             # of a file name; it is folded to '/' here all the same.
@@ -1047,11 +1087,24 @@ function Split-CoordScope {
             while ($g.StartsWith('./')) { $g = $g.Substring(2) }
             $g = $g.TrimStart('/')
             if ($g.EndsWith('/')) { $g = $g + '**' }
-            if (-not $g) { continue }
+            if ($token.IndexOf([char]0xFF01) -ge 0) { $problems.Add("'$shown': a full-width '!' is not read, type a plain one"); continue }
+            if ($g.IndexOf('!') -ge 0) { $problems.Add("'$shown': a '!' counts only as the first character of an item"); continue }
+            if (-not $g) {
+                if ($neg) { $problems.Add("'$shown': nothing follows the '!'") }
+                continue
+            }
+            if ($neg -and $g -match '//|\.(?:/|\z)|[:"<>|]|[\p{Cc}\p{Cf}]|\A\(.*\)\z|\A[^(]*\)|\([^)]*\z|\A''|''\z') { $problems.Add("'$shown': this exclusion cannot be read (quotes, parentheses, a dot or an empty part where none belongs)"); continue }
             $globs.Add($(if ($neg) { '!' + $g } else { $g }))
         }
     }
-    return , $globs.ToArray()
+    if ($problems.Count -gt 0) { $globs.Clear(); $globs.Add('!**') }
+    return [pscustomobject]@{ Globs = $globs.ToArray(); Problems = $problems.ToArray() }
+}
+
+# The globs of ConvertFrom-CoordScope alone.
+function Split-CoordScope {
+    param([string[]]$Scope)
+    return , (ConvertFrom-CoordScope $Scope).Globs
 }
 
 # One glob -> an anchored regex over a '/'-separated path (no case option of

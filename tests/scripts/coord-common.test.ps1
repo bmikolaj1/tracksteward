@@ -28,7 +28,8 @@
 #       `dir/**` cover everything below, `?` is one character, matching is
 #       case-sensitive, `!glob` excludes, comma/semicolon/space lists split;
 #       a path holding a control character (LF, CR) is never in scope, and the
-#       anchors are \z (a path, sha or date ending in LF is refused)
+#       anchors are \z (a path, sha or date ending in LF is refused); a scope
+#       that cannot be read in full (a brace, a lost '!') puts nothing in scope
 #   C2  the Tracks table: columns by header name in any order, escaped pipes,
 #       backticks, comments before the table, a missing Scope column and a
 #       ragged row throw naming the ledger, no Tracks section -> no rows
@@ -62,7 +63,8 @@
 #   C17 Register-CoordLedger: add, repeat, stale copy, torn index, full index,
 #       64 KiB, lock held, two racing processes, four racing for two places
 #   C18 Test-CoordLedgerTrusted: the trust cases (tracked, case variant, 8.3
-#       alias, junctions, a directory, failing git ls-files)
+#       alias, plain and hashed, and names that are none, junctions, a
+#       directory, a missing ledger, failing git ls-files)
 #   C19 Read-CoordLedgerTracksBounded: 16 KiB, 78 KiB, 900 KiB, after the cap,
 #       cut by the cap, no end before EOF, missing column, ragged row
 #   C20 Test-CoordInScope -IgnoreCase
@@ -126,6 +128,57 @@ foreach ($c in $cases) {
     Assert-Coord "C1 '$($c[0])' vs $($c[1] -join ',') -> $($c[2])" ($got -eq $c[2])
 }
 Assert-Coord "C1 './x/' becomes 'x/**'" ((Split-CoordScope @('./x/')) -join '' -ceq 'x/**')
+
+# A scope that cannot be read in full puts nothing in scope: an exclusion that is dropped
+# or read as something else would let through what it was written to protect.
+function Get-ScopeProblems([string]$Cell) {
+    if (-not (Get-Command ConvertFrom-CoordScope -CommandType Function -ErrorAction SilentlyContinue)) { return @() }
+    return @((ConvertFrom-CoordScope @($Cell)).Problems)
+}
+foreach ($c in @(
+        @('a braced exclusion', '**, !docs/{secret,x}/**'),
+        @('a braced exclusion with a space', '**, !docs/{secret, x}/**'),
+        @('a braced exclusion with no comma', '**, !docs/{secret}/**'),
+        @('a braced positive glob', '**, src/{a,b}/**'),
+        @('a nested positive glob', '**, src/{a,{b,c}}/**'),
+        @('an empty alternative', '**, {docs,}/**'),
+        @('an exclusion inside a braced glob', '{**, !docs/**}'),
+        @('an unclosed brace', '**, !docs/{secret,x/**'),
+        @('a closing brace alone', '**, src/a}/**'),
+        @('a space after the !', '**, ! docs/secret/**'),
+        @('a ! alone', '**, !, src/**'),
+        @('a ! at the end', '** !'),
+        @('!/ alone', '**, !/'),
+        @('a doubled !', '**, !!docs/**'),
+        @('a quoted exclusion', '**, "!docs/**"'),
+        @('an exclusion in parentheses', '** (!docs/**)'),
+        @('an exclusion after a line-break tag', '**,<br>!docs/**'),
+        @('quotes after the !', '**, !"docs/**"'),
+        @('single quotes after the !', ('**, !' + "'docs/**'")),
+        @('parentheses after the !', '**, !(docs/**)'),
+        @('doubled backslashes in an exclusion', '**, !docs\\secret\\**'),
+        @('a full path in an exclusion', '**, !C:\repo\docs\**'),
+        @('a .. folder in an exclusion', '**, !src/../docs/**'),
+        @('a . folder in an exclusion', '**, !docs/./secret/**'),
+        @('a closing parenthesis alone in an exclusion', '** (except !docs/**)'),
+        @('an opening parenthesis alone in an exclusion', '**, !(docs/**'),
+        @('a closing quote alone in an exclusion', ('**, !docs/**' + "'")),
+        @('a leading /./ in an exclusion', '**, !/./docs/**'),
+        @('a folder ending in a dot in an exclusion', '**, !docs./**'),
+        @('a full-width !', ('**, ' + [string][char]0xFF01 + 'docs/**')),
+        @('a zero-width space after the !', ('**, !' + [string][char]0x200B + 'docs/**')))) {
+    $globs = Split-CoordScope @($c[1])
+    $got = (Test-CoordInScope 'docs/secret/k.md' $globs) -or (Test-CoordInScope 'readme.md' $globs)
+    Assert-Coord "C1 unreadable scope, $($c[0]): nothing is in scope" (-not $got) ((@($globs) | Select-Object -First 6) -join '|')
+    Assert-Coord "C1 ... and ConvertFrom-CoordScope says why" (@(Get-ScopeProblems $c[1]).Count -ge 1) 'no problem reported'
+}
+$got = (Split-CoordScope @('docs/**, *a*a*a*a*a*a*a*a*a*a*a*b, src/{a,b}/**')) -join '|'
+Assert-Coord 'C1 an unreadable scope is the glob !** alone (no other glob, however slow, is matched)' ($got -ceq '!**') $got
+Assert-Coord 'C1 a full-width ! is named as such' (((Get-ScopeProblems ('**, ' + [string][char]0xFF01 + 'docs/**')) -join '; ') -match 'full-width') ''
+Assert-Coord 'C1 a braced item says what to write instead' (((Get-ScopeProblems 'src/{a,b}/**') -join '; ') -match 'write one glob per folder') ((Get-ScopeProblems 'src/{a,b}/**') -join '; ')
+foreach ($c in @('docs/**, !docs/secret/**', 'src/(auth)/**, !src/(auth)/k.md', 'src/[id]/**, !src/[id]/k.md', '!docs/.hidden/**, docs/', '**, !*.md, !file.d/, !src/(auth)/(x)/**', '')) {
+    Assert-Coord "C1 a readable scope reports no problem: '$c'" (@(Get-ScopeProblems $c).Count -eq 0) ((Get-ScopeProblems $c) -join '; ')
+}
 
 # Anchor and control characters (ported from the private toolkit): the anchor must
 # be \z. A '$' also matches before a final LF, so a path ending in LF used to pass a literal scope.
@@ -947,6 +1000,16 @@ $lsCases = @(
     @('an 8.3 alias of the coordination folder', @("100644 aaaa 0`t.claude/coordi~1/$d16.md"), $false),
     @('an 8.3 alias of .claude', @("100644 aaaa 0`tclaude~1/coordination/$d16.md"), $false),
     @('a tracked sibling file in the folder', @("100644 aaaa 0`t.claude/coordination/README.md"), $true),
+    @('a hashed 8.3 alias of .claude', @("100644 aaaa 0`tCL12AB~1/coordination/$d16.md"), $false),
+    @('a hashed 8.3 alias of the coordination folder', @("100644 aaaa 0`t.claude/CO12AB~1/$d16.md"), $false),
+    @('an 8.3 alias of .claude with nothing below it', @("160000 aaaa 0`tCLAUDE~1"), $false),
+    @('an 8.3 alias of both folders', @("100644 aaaa 0`tCLAUDE~1/COORDI~1/$d16.md"), $false),
+    @('an 8.3 name inside the coordination folder', @("100644 aaaa 0`t.claude/coordination/2026-0~1.MD"), $false),
+    @('an 8.3 alias of .claude in a path git quotes', @("100644 aaaa 0`t`"CLAUDE~1/coordination/\303\251.md`""), $false),
+    @('a root file notes~1.md, which cannot open as the ledger', @("100644 aaaa 0`tnotes~1.md"), $true),
+    @('a ~2 name in another folder', @("100644 aaaa 0`tdocs/a~2/b.md"), $true),
+    @('a ~1 name below .claude that is not the coordination folder', @("100644 aaaa 0`t.claude/notes~1.md"), $true),
+    @('claude~1 below another folder', @("100644 aaaa 0`tsrc/claude~1/coordination/x.md"), $true),
     @('nothing', @(), $true)
 )
 foreach ($c in $lsCases) {
@@ -963,6 +1026,12 @@ foreach ($code in @(128, 1)) {
     $tr = Test-CoordLedgerTrusted -Path $t1.Ledger -Git $gitLogging
     Assert-Coord "C18 git ls-files failing with exit $code and no output: not trusted (fails closed)" (-not $tr.Ok) "ok=$($tr.Ok)"
 }
+$global:stubLsMode = 'real'
+$trM = Test-CoordLedgerTrusted -Path (Join-Path (Split-Path -Parent $t1.Ledger) '2020-01-01.md')
+Assert-Coord 'C18 a ledger that does not exist: not trusted, with Missing set (the guard stays silent for it)' (-not $trM.Ok -and $trM.Missing -eq $true) "ok=$($trM.Ok) missing=$($trM.Missing)"
+$global:stubLsMode = 'fake'; $global:stubLsCode = 0; $global:stubLsOut = @("100644 aaaa 0`t$relPath")
+$trT = Test-CoordLedgerTrusted -Path $t1.Ledger -Git $gitLogging
+Assert-Coord 'C18 a tracked ledger: not trusted, and not Missing (the guard warns about it)' (-not $trT.Ok -and -not $trT.Missing) "ok=$($trT.Ok) missing=$($trT.Missing)"
 $global:stubLsMode = 'real'
 $global:stubTop = 'C:\Elsewhere'
 $tr = Test-CoordLedgerTrusted -Path $t1.Ledger -Git $gitLogging

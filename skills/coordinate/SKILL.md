@@ -303,8 +303,9 @@ sessions is not available, the pointer line is what the user pastes.
    brief to the same track on the same day. The template has two kinds of slot. A `{...}` slot is
    the coordinator's: replace every one before saving, delete the CROSS-REPO block and the
    SUPERSEDES line unless they apply, and never send a brief that still has one of the
-   template's own slots (braces inside the text you fill in are fine, such as a glob or a
-   command, unless they spell one of the slots). A `<...>` slot is filled when that line
+   template's own slots (braces inside the text you fill in are fine, such as in a
+   command, unless they spell one of the slots; a Scope cell takes no braces: write one glob per
+   folder, or the scope guard refuses the track's edits). A `<...>` slot is filled when that line
    is used (a PR number, a sha, a time), by the coordinator or the track, and stays as written in
    the file. Put the file's own absolute path inside it.
 
@@ -613,8 +614,10 @@ live track with that repo's `main` sha, then six `CHECKLIST` lines. It sends not
 register the ledger: send each `MESSAGE` line yourself, then run `coord-log.ps1 -Register`. It refuses
 (`COORD-HANDOFF: NOT WRITTEN - <reason>`; the ledger is byte-unchanged, except that a ledger which
 vanishes at the swap is not recreated and the temp file holding the new text is named) when the ledger
-changed during the fetch, when `-NewSession` is a track's Session cell (its name, or an id: the cell's first word and the first word of `-NewSession` are compared as ids, a `local_<8 hex>` and a full `local_<uuid>` of one session being the same id) or the current coordinator (by name, or by the same id), or when
-a live row's Repo is not the full path of a git working tree's top level. The fetches are not undone
+changed during the fetch, when `-NewSession` is a track's Session cell (its name, or an id: the cell's first word and the first word of `-NewSession` are compared as ids, a `local_<8 hex>` and a full `local_<uuid>` of one session being the same id) or the current coordinator (by name, or by the same id), when
+a live row's Repo is not on a local fixed drive or not the full path of a git working tree's top level, or
+when today's ledger in its usual place is one the scope guard does not trust (tracked by git, for one),
+before the fetch or after it. The fetches are not undone
 by a refusal. Run it in process (`&`), not through `powershell.exe -File`.
 
 ## Day close (built from the ledger)

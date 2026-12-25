@@ -61,6 +61,9 @@
 #       sample lands between the steps. The structural guarantee is the single
 #       Write-CoordLedgerSwap call; a refused handoff leaves the ledger
 #       byte-unchanged (every Test-Refused row above)
+#   H35 a live row's Repo on a network share: refused, and git is
+#       never run on it
+#   H36 today's canonical ledger that git tracks: refused as not trusted
 #   H17 no temp or lock files, no global functions left (runs last)
 #   H18 the real index folder shows no removal, rewrite or added text naming this run's scratch root; a live
 #       coordinator's append or new file is tolerated (H18a-g check the rule)
@@ -1159,6 +1162,82 @@ Assert-Coord 'H34 the run wrote (exit 0) and the final file differs from the ori
 Assert-Coord 'H34 the watcher sampled the original text before the swap' ($versions34 -contains $orig34) ("sampled " + $versions34.Count + " versions")
 Assert-Coord 'H34 every version the watcher sampled is the original or the final text: never one change without the other' ($odd34.Count -eq 0) ("odd versions: " + $odd34.Count)
 Remove-Variable -Name h34Seen -Scope Global -ErrorAction SilentlyContinue
+
+# =============================================================================
+Write-Host "(H35) a live row's Repo on a network share is refused, and git never runs on it"
+$fx35 = New-CoordFixture $root 'fx35'
+$null = Step-Origin $fx35
+$stale35 = Get-LaunchTip $fx35
+$noDrive35 = @('Z', 'Y', 'X', 'W', 'V', 'U', 'T') | Where-Object { @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) }) -notcontains $_ } | Select-Object -First 1
+foreach ($c in @(
+        @('r35unc', '\\csg-no-such-host.invalid\share\repo', 'a network or device path'),
+        @('r35fwd', '\\csg-no-such-host.invalid/share/repo', 'a network or device path'),
+        @('r35short', '\\csg-no-such-host.invalid\share\repo~1', 'a network or device path'),
+        @('r35drive', ($noDrive35 + ':\repo~1'), 'drive type NoRootDirectory'))) {
+    $p = New-HLedger @(Get-HLines (New-CoordLine $oldName) @((New-Row 'r35ok' $fx35.Launch 's35a' 'b1' '' 'running'), (New-Row $c[0] $c[1] 's35b' 'b2' '' 'running')))
+    $b = Get-Bytes $p
+    $r = Invoke-Handoff $newName $p
+    Test-RefusedNoFetch "H35 Repo '$($c[1])'" $r $p $b $fx35 $stale35 ("row $($c[0]): Repo '" + [regex]::Escape($c[1]) + "' is not on a local fixed drive \(" + $c[2] + '\)')
+    Assert-Coord "H35 ... and git was never run on '$($c[1])'" (@($r.Calls | Where-Object { $_.Contains($c[1]) -or $_ -match 'csg-no-such-host' }).Count -eq 0) (($r.Calls) -join "`n")
+}
+$netDrive35 = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Network } | Select-Object -First 1)
+if ($netDrive35.Count) {
+    $cell35 = $netDrive35[0].Name + 'repo~1'
+    $p = New-HLedger @(Get-HLines (New-CoordLine $oldName) @(New-Row 'r35map' $cell35 's35b' 'b2' '' 'running'))
+    $b = Get-Bytes $p
+    Test-Refused 'H35 a Repo on a mapped network drive' (Invoke-Handoff $newName $p) $p $b 'is not on a local fixed drive \(drive type Network\)'
+}
+else { Write-CoordUnchecked 'H35 a Repo on a mapped network drive' 'this machine has no mapped network drive' }
+# control: a finished row's network Repo is not read at all
+$lines35 = @(Get-HLines (New-CoordLine $oldName) @(New-Row 'r35done' '\\csg-no-such-host.invalid\share\repo' 's35c' 'b3' '' 'DONE'))
+$p = New-HLedger $lines35
+$r = Invoke-Handoff $newName $p
+$null = Test-Written 'H35 control: a finished row on a network share does not stop the handoff' $r $p $lines35 $oldName $newName '' 0
+
+# =============================================================================
+Write-Host "(H36) a canonical ledger that is not trusted is refused"
+$today36 = Get-CoordToday
+$repo36 = New-CoordCanonRepo $root 'h36repo' -Commit
+$lines36 = @(Get-HLines (New-CoordLine $oldName) @())
+$can36 = New-CoordCanonLedger $repo36 $today36 -Text (($lines36 -join "`n") + "`n")
+$script:hLedgers.Add($can36)
+$rel36 = '.claude/coordination/' + $today36 + '.md'
+Invoke-HookTestGit $repo36 @('-c', 'core.autocrlf=false', 'add', '-f', '--', $rel36)
+$b = Get-Bytes $can36
+$r = Invoke-Handoff $newName $can36
+Test-Refused "H36 today's canonical ledger is tracked by git (it came with the repo)" $r $can36 $b 'is not trusted: git tracks '
+# The same ledger, gone for a moment while another script swaps it, back once that script lets go of the lock.
+$hid36 = $can36 + '.away'
+$lock36 = [System.IO.FileStream]::new(($can36 + '.coord-log.lock'), [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)
+[System.IO.File]::Move($can36, $hid36)
+$rs36 = [runspacefactory]::CreateRunspace(); $rs36.Open()
+$ps36 = [powershell]::Create(); $ps36.Runspace = $rs36
+[void]$ps36.AddScript({ param($from, $to, $lock) [System.Threading.Thread]::Sleep(1500); [System.IO.File]::Move($from, $to); $lock.Dispose() }).AddArgument($hid36).AddArgument($can36).AddArgument($lock36)
+$as36 = $ps36.BeginInvoke()
+try { $r = Invoke-Handoff $newName $can36 } finally { [void]$ps36.EndInvoke($as36); $ps36.Dispose(); $rs36.Dispose() }
+Test-Refused "H36 the tracked ledger is missing until the lock is released, then back: still refused" $r $can36 $b 'is not trusted: git tracks '
+Invoke-HookTestGit $repo36 @('rm', '-f', '--cached', '--quiet', '--', $rel36)
+$r = Invoke-Handoff $newName $can36
+$null = Test-Written 'H36 control: the same ledger, no longer tracked, is accepted and written' $r $can36 $lines36 $oldName $newName '' 0
+# Trusted before the fetch, staged while it runs: the bytes are the same, and the ledger is refused.
+$fx36 = New-CoordFixture $root 'fx36'
+$null = Step-Origin $fx36
+$lines36b = @(Get-HLines (New-CoordLine $oldName) @(New-Row 'r36' $fx36.Launch 's36' 'b1' '' 'running'))
+$can36b = New-CoordCanonLedger $fx36.Launch $today36 -Text (($lines36b -join "`n") + "`n")
+$script:hLedgers.Add($can36b)
+$b = Get-Bytes $can36b
+$global:hStageRepo = $fx36.Launch
+$global:hStageRel = $rel36
+$global:hFired = $false
+$hook = { param($l) if (-not $global:hFired -and $l -cmatch ' fetch ') { $global:hFired = $true; & $global:hGitExe -C $global:hStageRepo -c core.autocrlf=false add -f -- $global:hStageRel 2>$null | Out-Null }; return $null }
+$r = Invoke-Handoff $newName $can36b -GitHook $hook
+Assert-Coord 'H36 setup: the ledger was staged during the fetch' ($global:hFired -eq $true) $r.Out
+Test-Refused 'H36 a ledger staged while the fetch ran, its bytes unchanged' $r $can36b $b 'is not trusted any more: git tracks '
+Remove-Variable -Name hStageRepo, hStageRel -Scope Global -ErrorAction SilentlyContinue
+
+Remove-Item -LiteralPath $can36 -Force
+$r = Invoke-Handoff $newName $can36
+Assert-Coord 'H36 control: a canonical ledger that is missing keeps its own refusal' ((Test-RefusalShape $r) -and $r.Out -match 'no ledger at ') $r.Out
 
 # =============================================================================
 Write-Host "(H17) no temp or lock files, no global functions left"
