@@ -38,6 +38,11 @@
   - Two tests are weaker than the code they cover. The network and drive rows prove the refusal, and some of them
     that it names the path unexpanded, not that it comes before Windows is asked to expand the path; that order was
     only read in the code. The timeout row would also accept the text `"10"` in place of the number.
+  - `coord-get.ps1 -Id` matches whole tokens only. A session id cut to its first part does not find the lines that
+    hold the full id, nor the other way round, and `F10` does not find a line that names it only inside a range
+    (`F9-F11`). Search both forms of a session id, and write one line for each finding.
+  - Row C21 of `tests/scripts/coord-common.test.ps1` failed once on 2026-12-16 and passed on two reruns: the real index
+    folder had changed during the run. A live session is the likely writer, but the cause was not found.
 
 ## 0.3.0 - 2026-12-16
 
@@ -588,8 +593,9 @@ The release review before the public announcement (Q55), and the Q53 scrub fixes
   GitHub-signed ones among them lose their signature, and the tags `v0.2.3` and `v0.2.4` were moved to the new commits
   (same tag messages). A clone from before the rewrite needs `git fetch --force --tags` and a reset or rebase of local
   branches onto the new `main`. The full-history scrub (SG6 over all of `main`, private denylist set) is green on the
-  new history: 136 passed, 0 failed. Pull-request refs on GitHub (`refs/pull/*/head`) are read-only and still point at
-  the old commits.
+  new history: 136 passed, 0 failed. Pull-request refs on GitHub (`refs/pull/*/head`) are read-only and still pointed at
+  the old commits at that time. GitHub Support removed those refs and commits by 2026-11-23; on 2026-12-27 GitHub
+  refused every old commit asked for.
 
 - **Scrub: an absent denylist is UNCHECKED for others, FAIL when the variable is set and in the release gate.** The
   private denylist is not in this repo, so a clone without it used to fail `tests\scrub.test.ps1` outside GitHub Actions
