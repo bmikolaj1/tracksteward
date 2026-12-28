@@ -3,10 +3,10 @@
 # repo-snapshot.ps1 - the coordinator's start-of-window read, one screen per repo.
 #
 # Prints, per repo: the -Base ref (default origin/main) head, local branch + dirty count, open PRs with their
-# non-passing checks, remote branches, worktrees, the newest handover, and the latest
-# CI run on main with the zero-step red run (an Actions billing or runner block) called out, so a red run
+# non-passing checks, remote branches, worktrees, the newest handover, and the newest
+# CI run of each workflow on main with the zero-step red run (most likely an Actions billing or runner block) called out, so a red run
 # is not misread as code. It edits no branch and no working-tree file: its git writes
-# are `git fetch --prune` (remote-tracking refs, FETCH_HEAD, followed tags), the index
+# are `git fetch --prune` and a fetch of the base by its full name (remote-tracking refs, FETCH_HEAD, followed tags), the index
 # stat cache that `git status` may refresh, and the tree and blob objects
 # `git merge-tree --write-tree` stores for the conflict preview (git 2.38+ is required:
 # an older git is refused before any section, see the NOT RUN line below).
@@ -30,6 +30,10 @@
 #     name would shadow.
 #   - `-- worktrees` with lock state; a lock reason carrying "(pid N)" (Claude Code
 #     writes "claude session <name> (pid N)") is checked for a live process.
+#   - CI on main: the newest run of each workflow, among the last 50 runs, that succeeded or failed (one in progress,
+#     cancelled, skipped or waiting for approval says nothing about main, nor does a pull request's run: gh lists
+#     those of a fork whose branch is called main); a failed one, or a list that cannot be
+#     read, is an attention item.
 #   - ONE last line: SNAPSHOT: <n> repo(s); attention: <items | none>.
 #     A refusal (git older than 2.38, or no git) prints instead the one line
 #     `REPO-SNAPSHOT: NOT RUN - <why>`, exit 2, before any section.
@@ -174,6 +178,21 @@ foreach ($repo in $Repos) {
     if ($fetch.Code -ne 0) {
         Write-Line "-- fetch: FAILED (exit $($fetch.Code)) - every origin ref below may be stale"
         $attention.Add("$leaf fetch failed")
+    }
+    elseif ($Base -match '^origin/(.+)$') {
+        # The configured refspec may leave the base out (a narrowed remote.origin.fetch): fetch it by its full name,
+        # or it stays old. A base that is not there at all is said below (NOT FOUND).
+        $baseName = $Matches[1]
+        if ($baseName -ceq 'HEAD') {
+            # A pointer to origin's default branch: fetch the branch it names (none: said below too).
+            $to = Invoke-CoordGit $repo @('symbolic-ref', '--quiet', $baseRef)
+            $baseName = if ($to.Code -eq 0 -and $to.Out.Count) { $to.Out[0].Trim() -replace '^refs/remotes/origin/', '' } else { '' }
+        }
+        $fb = if ($baseName) { Invoke-CoordGit $repo @('fetch', '--quiet', 'origin', "+refs/heads/${baseName}:refs/remotes/origin/$baseName") } else { [pscustomobject]@{ Code = 0 } }
+        if ($fb.Code -ne 0 -and (Invoke-CoordGit $repo @('rev-parse', '--verify', '--quiet', $baseRef)).Code -eq 0) {
+            Write-Line "-- fetch of ${Base}: FAILED (exit $($fb.Code)) - everything compared with it below may be stale"
+            $attention.Add("$leaf fetch of $Base failed")
+        }
     }
     $baseOk = Invoke-CoordGit $repo @('rev-parse', '--verify', '--quiet', "${baseRef}^{commit}")
     if ($baseOk.Code -ne 0 -or -not $baseOk.Out.Count) {
@@ -362,26 +381,37 @@ foreach ($repo in $Repos) {
         if ($f) { Write-Line "   $($f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) $($f.Name)" } else { Write-Line "   (none)" }
     } else { Write-Line "   (no .claude/handovers)" }
 
-    Write-Line "-- latest CI run on main"
+    Write-Line "-- CI on main (newest run of each workflow)"
     if ($gh) {
-        $runs = Invoke-CoordGhJson @('run', 'list', '--repo', $originUrl, '--branch', 'main', '--limit', '1', '--json', 'databaseId,status,conclusion,createdAt')
-        if (-not $runs.Ok) { Write-Line "   unknown (gh failed)" }
-        else {
-            $run = @($runs.Data) | Select-Object -First 1
-            if ($run) {
-                $line = "   $($run.createdAt) $($run.status)/$($run.conclusion)"
-                if ($run.conclusion -eq 'failure') {
+        $runs = Get-GhList @('run', 'list', '--repo', $originUrl, '--branch', 'main', '--limit', '50', '--json', 'databaseId,workflowDatabaseId,workflowName,event,status,conclusion,createdAt') @('databaseId', 'workflowDatabaseId', 'workflowName', 'event', 'status', 'conclusion')
+        if (-not $runs.Ok) { Write-Line "   unknown ($($runs.Why))"; $attention.Add("$leaf CI on main unknown") }
+        # --branch goes by the name of the head branch: a pull request from a fork's own main is listed too.
+        $mainRuns = @($runs.Items | Where-Object { $_.event -notlike 'pull_request*' })
+        if ($runs.Ok -and $mainRuns.Count -eq 0) { Write-Line "   (no runs found)" }
+        # Newest first, as gh lists them: per workflow every run down to the newest one that says something about main.
+        $judged = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($run in $mainRuns) {
+            # By id: two workflow files can have the same name.
+            $key = [string]$run.workflowDatabaseId
+            if ($judged.Contains($key)) { continue }
+            $workflow = if ($run.workflowName) { [string]$run.workflowName } else { "run $($run.databaseId)" }
+            $line = "   $($run.createdAt) $($run.status)/$($run.conclusion) $workflow"
+            if ($run.status -eq 'completed' -and $run.conclusion -notin 'cancelled', 'skipped', 'neutral', 'stale', 'action_required') {
+                [void]$judged.Add($key)
+                if ($run.conclusion -in 'failure', 'timed_out', 'startup_failure') {
+                    $item = "$leaf CI failing on main: $workflow"
                     $view = Invoke-CoordGhJson @('run', 'view', "$($run.databaseId)", '--repo', $originUrl, '--json', 'jobs')
                     if ($view.Ok) {
-                        $jobs = @($view.Data.jobs)
-                        $zeroStep = @($jobs | Where-Object { $_.conclusion -eq 'failure' -and (@($_.steps).Count -eq 0) }).Count
-                        if ($zeroStep -gt 0 -and $zeroStep -eq @($jobs | Where-Object { $_.conclusion -eq 'failure' }).Count) {
-                            $line += "  <- every failed job has ZERO steps: Actions billing/runner block, not code"
+                        $failedJobs = @(@($view.Data.jobs) | Where-Object { $_.conclusion -eq 'failure' })
+                        if ($failedJobs.Count -and @($failedJobs | Where-Object { @($_.steps).Count -eq 0 }).Count -eq $failedJobs.Count) {
+                            $line += "  <- every failed job has ZERO steps: most likely an Actions billing or runner block, not the code"
+                            $item += ' (no steps ran: billing or runner?)'
                         }
                     }
+                    $attention.Add($item)
                 }
-                Write-Line $line
-            } else { Write-Line "   (no runs found)" }
+            }
+            Write-Line $line
         }
     } else { Write-Line "   (gh not installed)" }
     Write-Line ""

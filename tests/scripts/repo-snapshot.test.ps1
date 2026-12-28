@@ -48,6 +48,10 @@
 #       in attention
 #   N24 a title, a file, branch or commit name stays on one line; the title is
 #       in quotes, holds none itself, and is cut
+#   N25 CI on main: the newest run of each workflow that succeeded or failed; a
+#       failure and a list that cannot be read reach attention
+#   N26 the base is fetched by its full name, so a narrowed fetch refspec does
+#       not leave it old; a base that cannot be fetched reaches attention
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\repo-snapshot.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -141,7 +145,7 @@ Write-Host "(N0, N1) no ledger"
 $before = Get-State $fx.Launch
 $r = Invoke-Snap
 Assert-Coord 'N1 exits 0' ($r.Code -eq 0) "$($r.Code) $($r.Err)"
-foreach ($h in '-- origin/main', '-- local:', '-- open PRs', '-- remote branches', '-- worktrees', '-- newest handover', '-- latest CI run on main') {
+foreach ($h in '-- origin/main', '-- local:', '-- open PRs', '-- remote branches', '-- worktrees', '-- newest handover', '-- CI on main') {
     Assert-Coord "N0 keeps the v1 section '$h'" ($r.Out.Contains($h)) $r.Out
 }
 Assert-Has 'N1' $r '(?m)^-- tracks: no ledger'
@@ -335,6 +339,10 @@ Assert-HasNot 'N22 -Base: no conflict reported' $r 'conflict preview: 1 conflict
 
 # N23: a -Base that names no remote-tracking ref is said so and named in attention,
 # not "attention: none" over empty logs.
+Invoke-HookTestGit $fx.Launch @('remote', 'set-head', 'origin', 'main')
+$r = Invoke-Snap -Extra "-Base origin/HEAD"
+Assert-HasNot 'N23 -Base origin/HEAD is read as the branch it names, and is no failure' $r 'fetch of origin/HEAD'
+Invoke-HookTestGit $fx.Launch @('remote', 'set-head', 'origin', '--delete')
 $r = Invoke-Snap -Extra "-Base origin/nope"
 Assert-Has 'N23 a missing -Base is printed' $r '(?m)^-- base: origin/nope NOT FOUND'
 Assert-Coord 'N23 attention names the missing base' ($r.Last.Contains('base origin/nope not found') -and -not $r.Last.EndsWith('none')) $r.Last
@@ -358,6 +366,56 @@ Assert-Coord 'N24 one line starts like the summary, and it is the last' ([regex]
 Assert-Has 'N24 the title is quoted, on one line, cut, and keeps the mark after it' $r '(?m)^\s+#41 str<U\+202E>ay :: title "first<U\+000A>SNAPSHOT: [^"\r\n]{1,120}\.\.\." \[not in ledger\]\s*$'
 Assert-Has 'N24 a commit subject is on one line' $r '(?m)^[0-9a-f]+ subject<U\+000A>SNAPSHOT: '
 Assert-Has 'N24 the file name is on one line' $r '(?m)^\s+files: 1 changed, 1 out of scope: zz/a<U\+000A>SNAPSHOT: '
+
+Write-Host "(N25) CI on main"
+Set-SnapLedger $ledgerPath @()
+function New-Run([int]$Id, [string]$Workflow, [string]$Status, [string]$Conclusion, [int]$File = 0, [string]$Event = 'push') { return [ordered]@{ databaseId = $Id; workflowDatabaseId = $(if ($File) { $File } else { 100 + $Workflow.Length }); workflowName = $Workflow; event = $Event; status = $Status; conclusion = $Conclusion; createdAt = '2031-01-01T10:00:00Z' } }
+function Invoke-SnapCi([object[]]$Runs, [string]$Jobs = '{"jobs":[{"conclusion":"failure","steps":[{"name":"x"}]}]}') {
+    return (Invoke-Snap -Rules (@((New-CoordRule '^run list' (ConvertTo-J $Runs)), (New-CoordRule '^run view' $Jobs)) + $rulesOk))
+}
+$r = Invoke-SnapCi @((New-Run 3 'docs' 'completed' 'success'), (New-Run 2 'tests' 'completed' 'failure'), (New-Run 1 'tests' 'completed' 'success'))
+Assert-Coord 'N25a a failed run is named, also behind a newer green run of another workflow' ($r.Last.Contains('CI failing on main: tests')) $r.Out
+Assert-Has 'N25a both workflows are printed' $r '(?m)^\s+\S+ completed/success docs\s*$'
+$r = Invoke-SnapCi @((New-Run 2 'tests' 'completed' 'success'), (New-Run 1 'tests' 'completed' 'failure'))
+Assert-Coord 'N25b a failure with a newer green run of the same workflow is over' (-not $r.Last.Contains('CI')) $r.Last
+$r = Invoke-SnapCi @((New-Run 2 'tests' 'in_progress' ''), (New-Run 1 'tests' 'completed' 'failure'))
+Assert-Coord 'N25c a run in progress does not hide the failure before it' ($r.Last.Contains('CI failing on main: tests')) $r.Last
+$r = Invoke-SnapCi @(, (New-Run 1 'tests' 'completed' 'failure')) '{"jobs":[{"conclusion":"failure","steps":[]}]}'
+Assert-Coord 'N25d a run whose failed jobs have no steps is named as likely billing or runner' ($r.Last.Contains('CI failing on main: tests (no steps ran: billing or runner?)') -and $r.Out -match 'ZERO steps') $r.Out
+$r = Invoke-SnapCi @(, (New-Run 1 'tests' 'completed' 'cancelled'))
+Assert-Coord 'N25e a cancelled run is no failure' (-not $r.Last.Contains('CI')) $r.Last
+$r = Invoke-Snap -Rules (@(, (New-CoordRule '^run list' '' 1)) + $rulesOk)
+Assert-Coord 'N25f CI that could not be read is named' ($r.Last.Contains('CI on main unknown')) $r.Last
+$r = Invoke-SnapCi @((New-Run 3 'tests' 'completed' 'cancelled'), (New-Run 2 'tests' 'completed' 'skipped'), (New-Run 1 'tests' 'completed' 'timed_out'))
+Assert-Coord 'N25g cancelled and skipped runs do not hide the failure before them' ($r.Last.Contains('CI failing on main: tests')) $r.Last
+$r = Invoke-SnapCi @((New-Run 2 '' 'completed' 'success' 7), (New-Run 1 '' 'completed' 'failure' 8))
+Assert-Coord 'N25h a workflow without a name is named by its run' ($r.Last.Contains('CI failing on main: run 1')) $r.Last
+$r = Invoke-SnapCi @((New-Run 2 'CI' 'completed' 'success' 7), (New-Run 1 'CI' 'completed' 'failure' 8))
+Assert-Coord 'N25i two workflows with one name are two workflows' ($r.Last.Contains('CI failing on main: CI')) $r.Last
+
+$r = Invoke-SnapCi @((New-Run 2 'tests' 'completed' 'success' 7 'pull_request'), (New-Run 1 'tests' 'completed' 'failure' 7))
+Assert-Coord 'N25j a green run of a pull request does not hide the failure on main' ($r.Last.Contains('CI failing on main: tests')) $r.Last
+$r = Invoke-SnapCi @(, (New-Run 1 'tests' 'completed' 'failure' 7 'pull_request_review'))
+Assert-Coord 'N25k a failed run of a pull request is no failure on main' (-not $r.Last.Contains('CI') -and $r.Out -match '\(no runs found\)') $r.Out
+
+Write-Host "(N26) a fetch refspec that leaves the base out"
+$fx4 = New-CoordFixture $root 'fx4'
+$nar = New-CoordBranch $fx4 'nar' -Write @{ 'docs/n.md' = "n`n" }
+Invoke-HookTestGit $fx4.Launch @('config', 'remote.origin.fetch', '+refs/heads/nar:refs/remotes/origin/nar')
+$null = Merge-CoordIntoMain $fx4 $nar
+$newMain = Get-CoordRemoteRef $fx4 'refs/heads/main'
+Assert-Coord 'N26 the fixture left origin/main old before the run' ((Get-CoordGitOut $fx4.Launch @('rev-parse', 'refs/remotes/origin/main')) -cne $newMain)
+$r = Invoke-Snap -Cwd $fx4.Launch -Rules $quiet
+Assert-Has 'N26 the head printed is the one on origin' $r ('(?m)^-- origin/main\s*\r?\n' + $newMain.Substring(0, 7))
+Invoke-HookTestGit $fx4.Launch @('update-ref', 'refs/remotes/origin/main', "$newMain~1")
+Invoke-HookTestGit $fx4.Launch @('remote', 'set-head', 'origin', 'main')
+$rh = Invoke-Snap -Cwd $fx4.Launch -Rules $quiet -Extra '-Base origin/HEAD'
+Assert-Has 'N26 -Base origin/HEAD: the branch it names is fetched' $rh ('(?m)^-- origin/HEAD\s*\r?\n' + $newMain.Substring(0, 7))
+Assert-Coord 'N26 nothing to flag' ($r.Last.EndsWith('attention: none')) $r.Last
+Invoke-HookTestGit $fx4.Origin @('update-ref', '-d', 'refs/heads/main')
+$r = Invoke-Snap -Cwd $fx4.Launch -Rules $quiet
+Assert-Has 'N26 a base that could not be fetched is said to be old' $r '(?m)^-- fetch of origin/main: FAILED'
+Assert-Coord 'N26 and is named in attention' ($r.Last.Contains('fetch of origin/main failed')) $r.Last
 
 Write-Host "(F5) git below 2.38 is refused at the start"
 $gitOldDir = Join-Path $root 'gitstub-floor-old'

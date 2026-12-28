@@ -1285,19 +1285,36 @@ function Get-CoordBaselineCi {
     catch { return [pscustomobject]@{ Ci = 'unknown'; Why = "the Baseline could not be read: $($_.Exception.Message)" } }
 }
 
+# One path as git prints it with core.quotepath=off -> the real name. A name with
+# a control character, a double quote or a backslash comes in double quotes with
+# C escapes (\r, \", \\, \033); any other name comes as it is.
+function ConvertFrom-CoordGitPath([string]$Shown) {
+    if ($Shown -notmatch '^".*"\z') { return $Shown }
+    $names = @{ a = 7; b = 8; t = 9; n = 10; v = 11; f = 12; r = 13 }
+    return [regex]::Replace($Shown.Substring(1, $Shown.Length - 2), '\\([0-7]{3}|.)', {
+            param($m)
+            $e = $m.Groups[1].Value
+            if ($e.Length -eq 3) { return [string][char][Convert]::ToInt32($e, 8) }
+            if ($names.ContainsKey($e)) { return [string][char]$names[$e] }
+            return $e
+        })
+}
+
 # Files changed on $Head since its merge base with $Base. --no-renames lists a
 # rename as a deletion plus an addition, so a move out of a foreign path
 # cannot hide behind its new name. Local git, so gh's 100-file cap on `files`
 # does not apply. Returns { Ok; Files; Error }.
-# -z: names come NUL-separated and unquoted, so a path holding a quote or a
-# control character is read as itself. Pass $Base as a full ref
+# No -z: PowerShell takes a carriage return in git's output for a line end, so
+# a name holding one would come back changed. Without it git writes such a name
+# in quotes with C escapes, one per line, and ConvertFrom-CoordGitPath reads it
+# back. Pass $Base as a full ref
 # (refs/remotes/origin/<b>): a local branch or tag named origin/<b> would
 # otherwise win the name lookup.
 function Get-CoordChangedFiles {
     param([string]$Repo, [string]$Base, [string]$Head)
-    $r = Invoke-CoordGit $Repo @('diff', '--name-only', '--no-renames', '-z', "$Base...$Head")
+    $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', "$Base...$Head")
     if ($r.Code -ne 0) { return [pscustomobject]@{ Ok = $false; Files = @(); Error = "git diff $Base...$Head failed (exit $($r.Code))" } }
-    $files = @(($r.Out -join "`n") -split [string][char]0 | Where-Object { $_ })
+    $files = @($r.Out | Where-Object { $_ } | ForEach-Object { ConvertFrom-CoordGitPath $_ })
     return [pscustomobject]@{ Ok = $true; Files = [string[]]$files; Error = $null }
 }
 
@@ -1444,6 +1461,48 @@ function Find-CoordSectionEnd {
     $last = $h
     for ($k = $end - 1; $k -gt $h; $k--) { if ($Lines[$k].Trim()) { $last = $k; break } }
     return [pscustomobject]@{ Ok = $true; Header = $h; End = $end; Insert = $last + 1; Error = $null }
+}
+
+# The folder name a ledger Repo cell stands for: the last part of a path, or the bare name itself, without a note in
+# brackets after it (so a folder really named "alpha (2)" reads as "alpha").
+function Get-CoordRepoLeaf([string]$Repo) {
+    $cell = $Repo.Trim() -replace '\s+\([^()]*\)$', ''
+    return ($cell.TrimEnd('\', '/') -split '[\\/]')[-1]
+}
+
+# Whether a Merge slots line ($Text; $PullRequest is the slot's own number, 0 for none) says that its slot is over:
+# MERGED, VOIDED (upper case) or "slot free", said of the slot itself. A line has parts, which end at ; , a full stop,
+# " - " (any dash) or "->". A word counts when it starts its part, or stands behind a bracket or colon in it, after an
+# optional time, "SLOT", "PR", the slot's own number and "@<sha>"; MERGED and VOIDED also anywhere in the part when a
+# time or "as <sha>" follows. It does not count
+#   - in a part that names another pull request, or says not, until, after and the like before it;
+#   - right after another number and a comma;
+#   - when "?", another number, a condition (when, once, if, until, after ...), "only" or "unknown" follows;
+#   - for a VOIDED with a later "granted", "READY", "go asked", "SLOT sent", "SLOT #<n>" or "re-slotted": granted again.
+# The aim: in doubt the slot is open, since an open one is seen and a hidden one is not. Known limits, both ways:
+#   closes a slot that is open: "MERGED not yet", "NOT YET, MERGED 10:02", "MERGED alpha #64", "slot free at 14:00",
+#     "slot free unless checks fail", a merge named without "#" ("T3 MERGED 09:00"), another number in brackets or in an earlier part;
+#   keeps a slot that is over: a reason such as "VOIDED (no longer READY)" or "VOIDED (main moved when #64 landed)", and
+#     "after #64, slot free" (write "; slot free").
+function Test-CoordSlotClosed([string]$Text, [int]$PullRequest) {
+    $own = if ($PullRequest) { "#$PullRequest(?![0-9])" } else { '#(?!)' }
+    $partEnd = '[;,]|\.(?=\s)|\s[-\u2013\u2014]\s|->'
+    foreach ($m in [regex]::Matches($Text, '(?<![\w-])(?:MERGED|VOIDED|slot free)(?![\w-])')) {
+        $rest = $Text.Substring($m.Index + $m.Length)
+        if ($rest -match ('^\s*\?|^\s+(?!' + $own + ')#\d')) { continue }
+        if ([regex]::Split($rest, $partEnd)[0] -match '\b(?:when|once|if|until|till|as soon as|only|unknown)\b') { continue }
+        if ($rest -match '^\s+after\b' -or ($m.Value -ceq 'slot free' -and $rest -match '^\s+in\b')) { continue }
+        if ($m.Value -ceq 'VOIDED' -and $rest -cmatch '\bREADY\b|\bgo asked\b|\bgranted\b|\bSLOT (?:sent|#\d|@)|\bre-?slotted\b') { continue }
+        # "until #64, MERGED 10:02": the word belongs to the number right before the comma
+        $before = $Text.Substring(0, $m.Index)
+        if ($before -match ('(?!' + $own + ')#\d+(?:\s*\([^()]*\))?\s*,\s*(?:\d\d:\d\d\s+)?$')) { continue }
+        $part = [regex]::Split($before, $partEnd)[-1]
+        $said = $part -replace '\([^()]*\)', ')'
+        if (($said -replace $own, '') -match '#\d|\b(?:not|never|no|until|till|after|once|when|if|before|unless|wait\w*|needs?|for|be|to)\b|n''t\b') { continue }
+        if ($said -match ('(?:^|[()\[:])[\s*_]*(?:\d\d:\d\d\s+)?(?:(?:SLOT|PR)\s+)?(?:' + $own + '\s*)?(?:@[0-9a-f]+\s+)?$')) { return $true }
+        if ($m.Value -cne 'slot free' -and $rest -match '^\s+(?:\d\d:\d\d|as [0-9a-f]{6,40})\b') { return $true }
+    }
+    return $false
 }
 
 # Swaps $Text in as the ledger: written (UTF-8, with a BOM when -Bom) to

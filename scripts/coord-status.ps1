@@ -19,7 +19,8 @@
 # `| outcome: <text>` that ends the line, its text not starting with PENDING, closes that line (a pipe after it leaves the line open).
 # Also WAITING: Findings F<n> (followed by `from <track>` or a colon) with no later `F<n> outcome:` line (an id may be followed by parenthesised tags, a carry
 # date or a track tag, nested at most two levels deep, not printed; the first yyyy-MM-dd in the tags is the carry date and is part of the finding's identity, any other tag text is ignored when matching, and an outcome line closes the finding whose date it repeats, `F3 outcome:` being today's F3), unticked Owed checks. Also BLOCKED: an open Merge
-# slot no live row carries. The template's placeholders `1. (none)` and `- [ ] (none)` (any case, with any number of
+# slot no live row carries (same PR number, and the same repo when the slot names one). A slot is over only when its line
+# says so of itself (Test-CoordSlotClosed). The template's placeholders `1. (none)` and `- [ ] (none)` (any case, with any number of
 # `(from <date>)` tails) are not items. QUEUED also takes the `Q<n>` lines of the Queue section with no `Q<n> outcome:`
 # line (a Queue id and its outcome line take no tag or exactly one `(yyyy-MM-dd)` tag, ignored and not printed); the gate is the LAST bracket group shaped like one, `[after ...]` or `[needs ...]`, before ` owner:` (the
 # whole line when it has no ` owner:`; with no such group there, the first group there), read OPEN, CLOSED or ? (only these shapes: after #<n> merges, after <yyyy-MM-dd> <HH:mm>Z (UTC), after
@@ -127,7 +128,8 @@ function Get-SectionLines($Sec) {
     if (-not $Sec) { return @() }
     $o = @()
     for ($k = $Sec.Header + 1; $k -lt $Sec.End; $k++) { $o += , @(($k + 1), $lines[$k]) }
-    return $o
+    # the comma keeps a section of one line a list of one entry
+    return , $o
 }
 
 function Get-FirstWord([string]$Status) {
@@ -151,12 +153,30 @@ function Get-Trunc([string]$Text, [int]$Max) {
     return $Text.Substring(0, $Max - 3) + '...'
 }
 
-# ---- Merge slots: open ones, by PR number
+# ---- Merge slots: open ones, by PR number and repo. Repos: the names this ledger knows (Tracks, Baseline) that stand
+# right before or right after the slot's own number ("#12 alpha", "alpha #12"); none there: the number alone decides
+$repoCells = @($rows | ForEach-Object { $_.Repo })
+$secBase = Find-CoordSectionEnd $lines 'Baseline' $path   # absent or doubled: only the Tracks names are known
+$repoCol = -2   # -2: no table yet, -1: no Repo column
+foreach ($e in (Get-SectionLines $(if ($secBase.Ok) { $secBase }))) {
+    if (-not $e[1].TrimStart().StartsWith('|')) { if ($repoCol -ne -2) { break } else { continue } }
+    $cells = [string[]](Split-CoordTableRow $e[1])
+    if ($repoCol -eq -2) { $repoCol = [array]::IndexOf([string[]]($cells | ForEach-Object { $_.ToLowerInvariant() }), 'repo'); continue }
+    if ($repoCol -ge 0 -and $repoCol -lt $cells.Count -and $e[1] -notmatch '^[\s|:-]+$') { $repoCells += $cells[$repoCol] }
+}
+$repoNames = @($repoCells | Where-Object { $_ } | ForEach-Object { Get-CoordRepoLeaf $_ } | Where-Object { $_ } | Sort-Object -Unique)
 $openSlots = @()
 foreach ($e in (Get-SectionLines $secSlots)) {
     # the template's placeholder "1. (none)" is not a slot
-    if ($e[1] -match '^\d+\.\s' -and $e[1] -notmatch '^\d+\.\s+\(none\)(\s+\(from [^)]*\))*\s*$' -and $e[1] -cnotmatch 'MERGED|VOIDED|slot free') {
-        $openSlots += , ([pscustomobject]@{ Line = $e[0]; Pr = (Get-PrNumber $e[1]); Text = $e[1] })
+    if ($e[1] -match '^\d+\.\s' -and $e[1] -notmatch '^\d+\.\s+\(none\)(\s+\(from [^)]*\))*\s*$') {
+        $slotText = $e[1] -replace '^\d+\.\s+', ''
+        $slotPr = Get-PrNumber $slotText
+        if (Test-CoordSlotClosed $slotText $slotPr) { continue }
+        $named = @($repoNames | Where-Object {
+                $n = [regex]::Escape($_)
+                $slotText -match "(?<![\w.-])$n(?:\s+(?:(?:SLOT|PR)\s+)?#|/pull/)$slotPr(?!\d)|#$slotPr(?!\d)[\s:(]+$n(?![\w-]|\.\w)"
+            })
+        $openSlots += , ([pscustomobject]@{ Line = $e[0]; Pr = $slotPr; Repos = $named })
     }
 }
 
@@ -203,7 +223,12 @@ for ($i = 0; $i -lt $rows.Count; $i++) {
     }
     $slotNote = ''
     if ($pr) {
-        foreach ($s in $openSlots) { if ($s.Pr -eq $pr) { $matchedSlots[$s.Line] = $true; $slotNote = "  slot open (L$($s.Line))" } }
+        $leaf = Get-CoordRepoLeaf $r.Repo
+        foreach ($s in $openSlots) {
+            if ($s.Pr -ne $pr -or ($leaf -and $s.Repos.Count -and $s.Repos -notcontains $leaf)) { continue }
+            $matchedSlots[$s.Line] = $true
+            $slotNote += "  slot open (L$($s.Line))"
+        }
     }
     $mdl = if ($r.Model) { '  ' + (Get-Trunc $r.Model 22) } else { '' }
     $line = '  {0,-34} {1}{2}{3}  {4}{5}  L{6}' -f (Get-Trunc $r.Track 34), (Get-Trunc $status 60), $extra, $mdl, $prText, $slotNote, $ln

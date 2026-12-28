@@ -83,8 +83,11 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'coord-common.ps1')
 Initialize-CoordConsole
 
+# Every line goes out through here, so a character in a name that cannot be seen is spelled out.
+function Write-Line([string]$Text) { Write-Output (Format-CoordShown $Text) }
+
 function Exit-CouldNotCheck([string]$Reason) {
-    Write-Output "MERGE-VERIFY #${Pr}: COULD NOT CHECK - $Reason"
+    Write-Line "MERGE-VERIFY #${Pr}: COULD NOT CHECK - $Reason"
     exit 2
 }
 function Get-Short([string]$Sha) { if ($Sha.Length -ge 12) { return $Sha.Substring(0, 12) } return $Sha }
@@ -112,8 +115,8 @@ $head = [string]$pv.headRefOid
 $headRef = [string]$pv.headRefName
 $base = [string]$pv.baseRefName
 if ([string]$pv.state -ne 'MERGED') {
-    Write-Output "PR #$Pr $($pv.state) head=$headRef @ $head base=$base"
-    Write-Output "MERGE-VERIFY #${Pr}: NOT MERGED - PR is $($pv.state); nothing changed"
+    Write-Line "PR #$Pr $($pv.state) head=$headRef @ $head base=$base"
+    Write-Line "MERGE-VERIFY #${Pr}: NOT MERGED - PR is $($pv.state); nothing changed"
     exit 1
 }
 $mc = [string]$pv.mergeCommit.oid
@@ -306,16 +309,16 @@ function Get-NotifyOutput {
     return $out.ToArray() + $extra.ToArray()
 }
 
-Write-Output "PR #$Pr MERGED head=$headRef @ $head base=$base merge=$mc"
-Write-Output "merge commit: $mergePart"
-Write-Output "branch: $branchPart"
-Write-Output "checkout: $checkoutPart"
-Write-Output "config: $configPart"
+Write-Line "PR #$Pr MERGED head=$headRef @ $head base=$base merge=$mc"
+Write-Line "merge commit: $mergePart"
+Write-Line "branch: $branchPart"
+Write-Line "checkout: $checkoutPart"
+Write-Line "config: $configPart"
 $verdict = if ($problems.Count -or $warns.Count) { 'PROBLEM' } else { 'OK' }
 if ($verdict -eq 'OK') {
     try { $notify = @(Get-NotifyOutput) } catch { $notify = @("NOTIFY: none printed - $(([string]$_.Exception.Message) -replace '\s+', ' ')") }
-    foreach ($line in $notify) { Write-Output $line }
+    foreach ($line in $notify) { Write-Line $line }
 }
-Write-Output "MERGE-VERIFY #${Pr}: $verdict - $mergePart; branch $branchPart; checkout $checkoutPart; config $configPart"
+Write-Line "MERGE-VERIFY #${Pr}: $verdict - $mergePart; branch $branchPart; checkout $checkoutPart; config $configPart"
 if ($verdict -eq 'OK') { exit 0 }
 exit 1
