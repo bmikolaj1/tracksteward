@@ -66,7 +66,8 @@
 #   C9   the ledger is byte-unchanged by every call
 #
 #   S20  a file or check name that holds a line feed stays on its line: one
-#        verdict line, the last one, HOLD
+#        verdict line, the last one, HOLD; a direction mark in a branch or base
+#        name is spelled out
 #   S21  the fetch the skill gives for a check by hand brings origin/main up to
 #        date also when the clone's fetch refspec leaves main out
 #

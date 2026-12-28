@@ -37,7 +37,10 @@
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **Known limits.**
   - `gh pr view` lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
-    `repo-snapshot.ps1` count the cancelled one as failing, so the verdict is HOLD; look with `gh pr checks <n>`.
+    `repo-snapshot.ps1` count the cancelled one as failing, so `slot-check.ps1` says HOLD. `gh pr checks <n>` shows
+    only the newest run; a check it lists as skipping did not run.
+  - Invisible characters above U+FFFF, and a soft hyphen in Windows PowerShell 5.1, are printed as they are. They
+    cannot break a line.
   - A stray parenthesis, closing or opening, is missed when the same exclusion also holds a matched pair:
     `!src/(auth)/private/**)` and `!(src/(auth)/private/**` are taken as they stand and match nothing, so an edit
     under `src/(auth)/private` that another glob covers is allowed with no word. 0.3.0 reads both the same way. Until it is fixed, read an exclusion with parentheses twice.

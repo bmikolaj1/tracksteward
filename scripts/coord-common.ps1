@@ -1160,8 +1160,9 @@ function Test-CoordInScope {
 }
 
 # Text that other people wrote (a file, check or branch name, a PR title), made
-# safe to print on one line: every control, format or line-separator character
-# is spelled out as <U+000A>. With $Max above 0 a longer text is cut there and
+# safe to print on one line: a control, format or line-separator character is
+# spelled out as <U+000A>. Not spelled out, and unable to break a line: a format
+# character above U+FFFF, and in Windows PowerShell 5.1 the soft hyphen. With $Max above 0 a longer text is cut there and
 # ends in '...'. For output only: a scope test or a git call gets the real text.
 function Format-CoordShown([string]$Text, [int]$Max = 0) {
     $cut = ($Max -gt 0 -and $Text.Length -gt $Max)
