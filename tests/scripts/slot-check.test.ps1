@@ -70,6 +70,11 @@
 #        name is spelled out
 #   S21  the fetch the skill gives for a check by hand brings origin/main up to
 #        date also when the clone's fetch refspec leaves main out
+#   S22  a name that differs from another only by an invisible character is another
+#        name: a base like main -> HOLD; a head branch like a row's -> exit 2; a
+#        first file name that starts with a byte order mark is out of scope,
+#        and so is a file name with a backslash; a base with a double quote,
+#        which cannot be handed to git here, is not checked
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\slot-check.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -591,6 +596,29 @@ $gitOldEnv = @{ PATH = $gitOldDir + [System.IO.Path]::PathSeparator + $env:PATH 
 $x = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $root -ScriptArgs '-Pr 7' -ExtraEnv $gitOldEnv -ScriptPath $ScriptPath
 $xOut = ([string]$x.Out).Trim()
 Assert-Coord 'F5 slot-check: a git that answers 2.37.9 is refused with exit 2, one line starting "SLOT-CHECK #7: COULD NOT CHECK - " that names git 2.37.9 and the 2.38 floor' ($x.Code -eq 2 -and $xOut.StartsWith('SLOT-CHECK #7: COULD NOT CHECK - ', [System.StringComparison]::Ordinal) -and $xOut -notmatch '[\r\n]' -and $xOut.Contains('git 2.37.9 ') -and $xOut.Contains('2.38')) "code=$($x.Code) out=$($x.Out) err=$($x.Err)"
+
+Write-Host "(S22) names that differ only by an invisible character"
+$zwj = [string][char]0x200D
+Invoke-HookTestGit $fx.Work @('push', '--quiet', '--force', 'origin', "refs/remotes/origin/main:refs/heads/main$zwj")
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Base "main$zwj" -Checks $green)
+Assert-Verdict 'S22-base' $r 'HOLD' 7 $feat @('base is main<U+200D>, not main')
+$likeLedger = Join-Path $root 'like-ledger.md'
+$likeText = "# L`n`n## Tracks`n`n| Track | Repo | Branch | Scope | Status |`n|---|---|---|---|---|`n| T1 | $($fx.Launch) | feat | docs/**, src/** | live |`n`nend`n"
+[System.IO.File]::WriteAllText($likeLedger, $likeText, $coordUtf8)
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green) -Scope '' -Extra "-Ledger `"$likeLedger`""
+Assert-Verdict 'S22-row (the branch itself)' $r 'READY' 7 $feat
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef "feat$zwj" -Checks $green) -Scope '' -Extra "-Ledger `"$likeLedger`""
+Assert-CouldNotCheck 'S22-head' $r 'no ledger row'
+$bomHead = New-CoordOddNameCommit $fx 'bom' ([char]0xFEFF + 'docs') 'evil.md'
+Publish-CoordPullRef $fx 22 $bomHead
+$r = Invoke-Slot 22 (New-CoordPrJson -Number 22 -Head $bomHead -HeadRef 'bom' -Checks $green)
+Assert-Verdict 'S22-file' $r 'HOLD' 22 $bomHead @('OUT: <U+FEFF>docs/evil.md')
+$bsHead = New-CoordOddNameCommit $fx 'backslash' 'src\sub' 'evil.md'
+Publish-CoordPullRef $fx 23 $bsHead
+$r = Invoke-Slot 23 (New-CoordPrJson -Number 23 -Head $bsHead -HeadRef 'backslash' -Checks $green)
+Assert-Verdict 'S22-backslash' $r 'HOLD' 23 $bsHead @('OUT: src\sub/evil.md')
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Base 'ma"in' -Checks $green)
+Assert-CouldNotCheck 'S22-quote-base' $r 'double quote'
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""

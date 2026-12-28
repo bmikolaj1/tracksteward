@@ -43,6 +43,14 @@
   an old one.
 - `merge-verify.ps1` and `prune-scan.ps1` spell out a character that cannot be seen in a name (`<U+202E>`), as
   `slot-check.ps1` does, and a carriage return in a file name is no longer read as a line feed.
+- **Names that only look alike are two names.** Windows PowerShell compares text without its invisible characters and
+  drops a byte order mark at the start of git's output, so `slot-check.ps1`, `merge-verify.ps1` and `repo-snapshot.ps1`
+  could take one branch or file for another. They now compare names exactly, but where a mix-up only keeps a branch. A
+  file whose name holds a backslash is never in scope for `slot-check.ps1` and `repo-snapshot.ps1`: `src\x.txt` read as
+  a file in `src/`. A branch name with a double quote is not handed to git: `merge-verify.ps1` keeps such a branch, and
+  a base with one is not checked, nor taken as `-Base` by `repo-snapshot.ps1`. `merge-verify.ps1` reads origin's default
+  branch whole, also with a no-break space at its end. In printed text a tab stays a tab, and a soft hyphen and format
+  characters above U+FFFF are spelled out too.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **Known limits.**
   - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
@@ -50,8 +58,6 @@
   - `gh pr view` lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
     `repo-snapshot.ps1` count the cancelled one as failing, so `slot-check.ps1` says HOLD. `gh pr checks <n>` shows
     only the newest run; a check it lists as skipping did not run.
-  - Invisible characters above U+FFFF, and a soft hyphen in Windows PowerShell 5.1, are printed as they are. They
-    cannot break a line.
   - A stray parenthesis, closing or opening, is missed when the same exclusion also holds a matched pair:
     `!src/(auth)/private/**)` and `!(src/(auth)/private/**` are taken as they stand and match nothing, so an edit
     under `src/(auth)/private` that another glob covers is allowed with no word. 0.3.0 reads both the same way. Until it is fixed, read an exclusion with parentheses twice.
