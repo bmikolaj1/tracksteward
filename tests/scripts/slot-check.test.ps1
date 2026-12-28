@@ -67,9 +67,7 @@
 #
 #   S20  a file or check name that holds a line feed stays on its line: one
 #        verdict line, the last one, HOLD
-#   S21  a cancelled run replaced by a newer green run of the same check ->
-#        READY; one that `gh pr checks` still lists (another event) -> HOLD
-#   S22  the fetch the skill gives for a check by hand brings origin/main up to
+#   S21  the fetch the skill gives for a check by hand brings origin/main up to
 #        date also when the clone's fetch refspec leaves main out
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\slot-check.test.ps1 [-ScriptPath <mutant copy>]
@@ -567,31 +565,22 @@ Assert-CouldNotCheck 'S20-base' $r 'ma<U+202E>in'
 $r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef "fe${rlo}at" -Checks $green)
 Assert-Verdict 'S20-branch' $r 'READY' 7 $feat @('head=fe<U+202E>at')
 
-Write-Host "(S21) a cancelled run replaced by a newer one"
-$pvJson = New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks @((New-CoordActionsRun 'label' 'W' '11' 'CANCELLED'), (New-CoordActionsRun 'label' 'W' '12'))
-$link = 'https://github.com/example/repo/actions/runs/{0}/job/1{0}'
-foreach ($c in @(@('S21', @('12'), 'READY', '1 check(s) passed'), @('S21-other-event', @('11', '12'), 'HOLD', 'failing: label=CANCELLED'))) {
-    $listed = ConvertTo-Json -InputObject @($c[1] | ForEach-Object { @{ link = ($link -f $_) } }) -Compress
-    $r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fx.Launch -ScriptArgs "-Pr 7 -Scope $scopeAll" -Rules @((New-CoordRule '^pr view 7\b' $pvJson), (New-CoordRule '^pr checks 7 .*--json link' $listed)) -ScriptPath $ScriptPath
-    Assert-Verdict $c[0] $r $c[2] 7 $feat @($c[3])
-}
-
-Write-Host "(S22) the skill's fetch for a check by hand"
+Write-Host "(S21) the skill's fetch for a check by hand"
 $fm = [regex]::Match($skillText, '`(git fetch origin [^`]*refs/pull/<n>/head:refs/coordinate/pr/<n>)`')
-Assert-Coord 'S22 the skill gives the fetch' $fm.Success
+Assert-Coord 'S21 the skill gives the fetch' $fm.Success
 $nfx = New-CoordFixture $root 'narrow'
 $nHead = New-CoordBranch $nfx 'feat' -Write @{ 'docs/x.md' = "x`n" }
 Publish-CoordPullRef $nfx 5 $nHead
 Invoke-HookTestGit $nfx.Launch @('fetch', '--quiet', 'origin')
 Invoke-HookTestGit $nfx.Launch @('config', 'remote.origin.fetch', '+refs/heads/feat:refs/remotes/origin/feat')
 $nNew = Merge-CoordIntoMain $nfx (New-CoordBranch $nfx 'later' -Write @{ 'docs/later.md' = "l`n" })
-Assert-Coord 'S22 (setup) origin/main in the clone is behind origin' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -cne $nNew)
+Assert-Coord 'S21 (setup) origin/main in the clone is behind origin' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -cne $nNew)
 $fetchArgs = @(($fm.Groups[1].Value.Replace('<n>', '5') -split '\s+') | Select-Object -Skip 1 | ForEach-Object { $_.Trim("'") })
 Invoke-HookTestGit $nfx.Launch (@('fetch', '--quiet') + @($fetchArgs | Select-Object -Skip 1))
-Assert-Coord 'S22 origin/main is the tip on origin after it' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -ceq $nNew) "ran: git $($fetchArgs -join ' ')"
+Assert-Coord 'S21 origin/main is the tip on origin after it' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -ceq $nNew) "ran: git $($fetchArgs -join ' ')"
 $step2 = [regex]::Match($skillText, '(?s)\*\*Slot check\*\*.*?\*\*With the script\*\*').Value
-Assert-Coord 'S22 the hand check compares with the full ref it fetched' ($step2.Contains('--no-renames refs/remotes/origin/main...refs/coordinate/pr/<n>') -and $step2.Contains('--is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>')) $step2
-Assert-Coord 'S22 the PR head is fetched too' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/coordinate/pr/5')) -ceq $nHead)
+Assert-Coord 'S21 the hand check compares with the full ref it fetched' ($step2.Contains('--no-renames refs/remotes/origin/main...refs/coordinate/pr/<n>') -and $step2.Contains('--is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>')) $step2
+Assert-Coord 'S21 the PR head is fetched too' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/coordinate/pr/5')) -ceq $nHead)
 
 Write-Host "(F5) git below 2.38 is refused at the start"
 $gitOldDir = Join-Path $root 'gitstub-floor-old'

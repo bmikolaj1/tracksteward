@@ -1179,71 +1179,21 @@ function Format-CoordShown([string]$Text, [int]$Max = 0) {
     return $Text
 }
 
-# The GitHub Actions run id in a check run's detailsUrl, or 0. Ids grow: a newer
-# run of a repository has a higher one.
-function Get-CoordRunId($Check) {
-    $p = $Check.PSObject.Properties['detailsUrl']
-    if ($p -and [string]$p.Value -match '/actions/runs/([0-9]{1,18})(?:/|\z)') { return [long]$Matches[1] }
-    return [long]0
-}
-
-# The detailsUrl of every CANCELLED run in $Rollup that a newer run of the same
-# check (same workflow and name, ordinal) replaced. `gh pr view` lists both and
-# does not name the event that started a run; `gh pr checks` knows it, and lists
-# only the newest run per name, workflow and event. So the run is in the answer
-# only when `gh pr checks` no longer lists it, still lists at least one run of
-# that check, and EVERY run of that check it lists has a higher run id and did or
-# does real work (not SKIPPED, NEUTRAL or CANCELLED): which of them replaced it
-# cannot be seen, so all must qualify. Anything else, an answer with an entry
-# that has no link included, counts as failing. gh is asked only when some newer
-# run did real work. A run that FAILED is never in the answer.
-function Get-CoordReplacedRuns($Rollup, [int]$Pr, [string]$OriginUrl) {
-    if ($Pr -le 0 -or -not $OriginUrl) { return @() }
-    $runs = @(foreach ($c in @($Rollup)) {
-            if ($null -eq $c) { continue }
-            $q = $c.PSObject.Properties
-            $id = Get-CoordRunId $c
-            if (-not $id -or -not $q['workflowName'] -or -not $c.workflowName -or -not $q['name'] -or -not $c.name -or -not $q['status'] -or -not $q['conclusion']) { continue }
-            [pscustomobject]@{ Id = $id; Url = [string]$c.detailsUrl; Key = [string]$c.workflowName + [char]0 + [string]$c.name; Done = ([string]$c.status -eq 'COMPLETED'); Result = [string]$c.conclusion; Real = $false }
-        })
-    foreach ($x in $runs) { $x.Real = -not ($x.Done -and @('SKIPPED', 'NEUTRAL', 'CANCELLED') -contains $x.Result) }
-    $olds = @(foreach ($old in $runs) {
-            if (-not $old.Done -or $old.Result -ne 'CANCELLED') { continue }
-            $same = @($runs | Where-Object { [string]::Equals($_.Key, $old.Key, [System.StringComparison]::Ordinal) })
-            if (@($same | Where-Object { $_.Real -and $_.Id -gt $old.Id }).Count) { [pscustomobject]@{ Run = $old; Same = $same } }
-        })
-    if (-not $olds.Count) { return @() }
-    $r = Invoke-CoordGhJson @('pr', 'checks', "$Pr", '--repo', $OriginUrl, '--json', 'link')
-    if (-not $r.Ok) { return @() }
-    $links = @(foreach ($e in @($r.Data)) {
-            if ($null -eq $e -or -not $e.PSObject.Properties['link'] -or -not $e.link) { return @() }
-            [string]$e.link
-        })
-    return @(foreach ($o in $olds) {
-            $listed = @($o.Same | Where-Object { $links -ccontains $_.Url })
-            $bad = @($listed | Where-Object { -not $_.Real -or $_.Id -le $o.Run.Id })
-            if ($listed.Count -and -not $bad.Count) { $o.Run.Url }
-        })
-}
-
-# gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). With
-# -Pr and -OriginUrl a cancelled run that a newer one replaced
-# (Get-CoordReplacedRuns) is in no list; without them it fails. CheckRun:
+# gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). CheckRun:
 # status other than COMPLETED is pending; conclusion SUCCESS, NEUTRAL or
 # SKIPPED passes; anything else fails. StatusContext: SUCCESS passes, PENDING
 # or EXPECTED is pending, anything else fails. An item of neither shape fails,
 # and so does a null item: dropping it could leave zero checks, which reads as
-# "nothing to wait for".
+# "nothing to wait for". Known limit: gh lists a cancelled run beside the newer
+# run that replaced it, and the cancelled one counts as failing (the safe side).
 function Get-CoordCheckSummary {
-    param($Rollup, [int]$Pr = 0, [string]$OriginUrl = '')
-    $replaced = @(Get-CoordReplacedRuns $Rollup $Pr $OriginUrl)
+    param($Rollup)
     $pass = New-Object System.Collections.Generic.List[string]
     $pending = New-Object System.Collections.Generic.List[string]
     $fail = New-Object System.Collections.Generic.List[string]
     foreach ($c in @($Rollup)) {
         if ($null -eq $c) { $fail.Add('<null check entry>'); continue }
         $props = $c.PSObject.Properties
-        if ($props['conclusion'] -and [string]$c.conclusion -eq 'CANCELLED' -and $props['detailsUrl'] -and $replaced -ccontains [string]$c.detailsUrl) { continue }
         $name = if ($props['name'] -and $c.name) { [string]$c.name } elseif ($props['context'] -and $c.context) { [string]$c.context } else { '<unnamed check>' }
         if ($props['status'] -and $c.status) {
             if ([string]$c.status -ne 'COMPLETED') { $pending.Add($name) }

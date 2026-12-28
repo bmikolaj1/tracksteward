@@ -34,9 +34,7 @@
 #       backticks, comments before the table, a missing Scope column and a
 #       ragged row throw naming the ledger, no Tracks section -> no rows
 #   C3  check rollup: CheckRun and StatusContext shapes, pending and failing
-#       states, an item of unknown shape fails, and so does a null item; a
-#       cancelled run that a newer run of the same check replaced is left out,
-#       anything less certain still fails
+#       states, an item of unknown shape fails, and so does a null item
 #   C3b text other people wrote is printed on one line (Format-CoordShown)
 #   C4  changed files: a rename lists both paths; a bad ref is not "no files"
 #   C5  conflict preview: clean, conflicted paths, failed (bad ref)
@@ -292,67 +290,6 @@ $n = Get-CoordCheckSummary @([pscustomobject](New-CoordCheckRun 'ok'), $null)
 Assert-Coord 'C3 a null item beside a pass still fails' ($n.Fail.Count -eq 1 -and $n.Pass.Count -eq 1) ($n.Fail -join ',')
 $e = Get-CoordCheckSummary @()
 Assert-Coord 'C3 empty rollup -> nothing in any list' ($e.Pass.Count + $e.Pending.Count + $e.Fail.Count -eq 0)
-
-# A run that was cancelled because a newer run of the same check replaced it is not a failure. The shape is the one gh
-# returned for public pull requests: one head, one workflow and name, a CANCELLED run and a later one. In a row: the
-# runs in the rollup, as <C|G|P|F|S|N><run id>[:name:workflow] (cancelled, green, pending, failed, skipped, neutral),
-# the run ids `gh pr checks` lists ('?': an entry with no link; '!': the call fails), what is wanted.
-function Get-RollupText([string]$Runs, [string]$Listed, [int]$Number = 5) {
-    $roll = @(foreach ($t in ($Runs -split ' ')) {
-            $f = $t -split ':'
-            $name = if ($f.Count -gt 1) { $f[1] } else { 'label' }
-            $flow = if ($f.Count -gt 1) { $f[2] } else { 'W' }
-            $res = @{ C = 'CANCELLED'; G = 'SUCCESS'; P = ''; F = 'FAILURE'; S = 'SKIPPED'; N = 'NEUTRAL' }[$f[0].Substring(0, 1)]
-            $st = if ($res) { 'COMPLETED' } else { 'IN_PROGRESS' }
-            [pscustomobject](New-CoordActionsRun $name $flow $f[0].Substring(1) $res $st)
-        })
-    $script:rollCalls = 0
-    $x = & {
-        function Invoke-CoordGhJson([string[]]$GhArgs) {
-            $script:rollCalls++
-            $links = @($Listed -split ' ' | Where-Object { $_ } | ForEach-Object { if ($_ -eq '?') { [pscustomobject]@{ name = 'x' }; return }; [pscustomobject]@{ link = "https://github.com/example/repo/actions/runs/$_/job/1$_" } })
-            return [pscustomobject]@{ Ok = ($Listed -ne '!'); Data = $links; Error = 'x' }
-        }
-        Get-CoordCheckSummary $roll $Number 'https://github.com/example/repo'
-    }
-    return "pass=$($x.Pass -join ',') pending=$($x.Pending -join ',') fail=$($x.Fail -join ',')"
-}
-$rollCases = @(
-    @('a cancelled run and a newer green one count once, as passed', 'C11 G12', '12', 'pass=label pending= fail='),
-    @('the order of the entries does not matter', 'G12 C11', '12', 'pass=label pending= fail='),
-    @('a newer run still going is pending', 'C11 P12', '12', 'pass= pending=label fail='),
-    @('a newer run that failed fails, once', 'C11 F12', '12', 'pass= pending= fail=label=FAILURE'),
-    @('two cancelled runs before a green one', 'C10 C11 G12', '12', 'pass=label pending= fail='),
-    @('a cancelled run that is the newest still fails', 'G11 C12', '11', 'pass=label pending= fail=label=CANCELLED'),
-    @('run ids compare as numbers, not as text', 'G9 C10', '9', 'pass=label pending= fail=label=CANCELLED'),
-    @('a newer SKIPPED run did no work: not replaced', 'C11 S12', '12', 'pass=label pending= fail=label=CANCELLED'),
-    @('a newer NEUTRAL run: not replaced', 'C11 N12', '12', 'pass=label pending= fail=label=CANCELLED'),
-    @('gh pr checks still lists it (another event): not replaced', 'C11 G12', '11 12', 'pass=label pending= fail=label=CANCELLED'),
-    @('gh pr checks does not list the newer run: not replaced', 'C11 G12', '13', 'pass=label pending= fail=label=CANCELLED'),
-    @('gh pr checks fails: not replaced', 'C11 G12', '!', 'pass=label pending= fail=label=CANCELLED'),
-    @('a green run of one event does not vouch for a skipped one of the other', 'C11 G12 S13', '12 13', 'pass=label,label pending= fail=label=CANCELLED'),
-    @('the same with the skipped run first', 'C11 S12 G13', '12 13', 'pass=label,label pending= fail=label=CANCELLED'),
-    @('a skipped run that gh pr checks no longer lists does not matter', 'C11 S12 G13', '13', 'pass=label,label pending= fail='),
-    @('two events, both with a newer real run', 'C11 G12 P13', '12 13', 'pass=label pending=label fail='),
-    @('gh pr checks lists an older run too: not replaced', 'G10 C11 G12', '10 12', 'pass=label,label pending= fail=label=CANCELLED'),
-    @('an entry without a link: not replaced', 'C11 G12', '12 ?', 'pass=label pending= fail=label=CANCELLED'),
-    @('another workflow: not replaced', 'C11 G12:label:V', '12', 'pass=label pending= fail=label=CANCELLED'),
-    @('a name in another case: not replaced', 'C11 G12:Label:W', '12', 'pass=Label pending= fail=label=CANCELLED'),
-    @('no workflow name: not replaced', 'C11:label: G12:label:', '12', 'pass=label pending= fail=label=CANCELLED'),
-    @('another job of the same run: not replaced', 'C11 G11', '', 'pass=label pending= fail=label=CANCELLED'),
-    @('a FAILED run is never replaced', 'F11 G12', '12', 'pass=label pending= fail=label=FAILURE')
-)
-foreach ($rc in $rollCases) {
-    $got = Get-RollupText $rc[1] $rc[2]
-    Assert-Coord "C3 $($rc[0])" ($got -ceq $rc[3]) $got
-}
-$got = Get-RollupText 'C11 G12' '12' 0
-Assert-Coord 'C3 without a PR number nothing is left out' ($got -ceq 'pass=label pending= fail=label=CANCELLED') $got
-$null = Get-RollupText 'G11 G12' '12'
-Assert-Coord 'C3 gh is not asked when no cancelled run has a newer one' ($script:rollCalls -eq 0) "calls=$($script:rollCalls)"
-$shy = 'la' + [char]0x00AD + 'bel'
-$got = Get-RollupText "C11 G12:${shy}:W" '12'
-Assert-Coord 'C3 a name with an invisible character is another name' ($got.EndsWith('fail=label=CANCELLED')) $got
 
 # Text other people wrote (a check, file or branch name, a title) is printed on one line.
 $lsep = [string][char]0x2028

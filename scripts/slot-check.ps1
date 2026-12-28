@@ -22,8 +22,6 @@
 #           failing (most likely a required check still running), BEHIND,
 #           UNKNOWN, missing or not recognized, or no checks reported while the
 #           repo is not recorded as having no CI (see Checks)
-#           A CANCELLED run that a newer run of the same check replaced does
-#           not count (Get-CoordReplacedRuns)
 #     READY otherwise ("no checks reported" when there are none and CI is
 #           `none`; mergeStateStatus CLEAN, HAS_HOOKS and UNSTABLE pass)
 #   or, when it could not check at all (gh or git failure, invalid gh output
@@ -156,7 +154,7 @@ $baseTip = Invoke-CoordGit $repoRoot @('rev-parse', '--verify', '--quiet', "refs
 if ($baseTip.Code -ne 0 -or -not (Test-CoordSha40 $baseTip.Out[0])) { Exit-CouldNotCheck "could not read origin/$base" }
 $files = @($cf.Files)
 $outside = @($files | Where-Object { -not (Test-CoordInScope $_ $globs) })
-$checks = Get-CoordCheckSummary $pv.statusCheckRollup $Pr $originUrl
+$checks = Get-CoordCheckSummary $pv.statusCheckRollup
 
 $hold = New-Object System.Collections.Generic.List[string]
 $wait = New-Object System.Collections.Generic.List[string]

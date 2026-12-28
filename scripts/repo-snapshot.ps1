@@ -127,8 +127,8 @@ function Get-GhList {
     return [pscustomobject]@{ Ok = $true; Items = @($r.Data); Why = $null }
 }
 
-function Format-Checks($Item) {
-    $s = Get-CoordCheckSummary $Item.statusCheckRollup ([int]$Item.number) $originUrl
+function Format-Checks($Rollup) {
+    $s = Get-CoordCheckSummary $Rollup
     $line = "checks: $($s.Pass.Count) passed, $($s.Pending.Count) pending, $($s.Fail.Count) failing"
     if ($s.Pending.Count) { $line += "; pending: $($s.Pending -join ', ')" }
     if ($s.Fail.Count) { $line += "; failing: $($s.Fail -join ', ')" }
@@ -212,7 +212,7 @@ foreach ($repo in $Repos) {
             if (-not $inLedger) {
                 $pn = "PR #$($p.number)"
                 if ($null -ne $ledgerRows) { $attention.Add("$leaf $pn not in ledger") }
-                $fc = Format-Checks $p
+                $fc = Format-Checks $p.statusCheckRollup
                 Write-Line "      $($fc.Line)"
                 if ($fc.Summary.Fail.Count) { $attention.Add("$leaf $pn failing") }
                 # The PR's own head (headRefOid), never a same-named origin branch:
@@ -272,7 +272,7 @@ foreach ($repo in $Repos) {
                 $flag = if ($p.isDraft) { ' [DRAFT]' } else { '' }
                 $moved = if ([string]$p.headRefOid -and [string]$p.headRefOid -cne $head) { " (differs from the branch head $(Get-ShortSha $head))" } else { '' }
                 Write-Line "      PR: #$($p.number) $($p.state)$flag @ $(Get-ShortSha ([string]$p.headRefOid))$moved"
-                $fc = Format-Checks $p
+                $fc = Format-Checks $p.statusCheckRollup
                 Write-Line "      $($fc.Line)"
                 if ($fc.Summary.Fail.Count) { $failing = $true }
             }

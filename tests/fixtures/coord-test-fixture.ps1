@@ -112,15 +112,6 @@ function New-CoordStatusContext([string]$Context, [string]$State = 'SUCCESS') {
     return [ordered]@{ __typename = 'StatusContext'; context = $Context; state = $State }
 }
 
-# A check run with the fields gh adds for GitHub Actions: its workflow and its
-# run (in detailsUrl).
-function New-CoordActionsRun([string]$Name, [string]$Workflow, [string]$Run, [string]$Conclusion = 'SUCCESS', [string]$Status = 'COMPLETED') {
-    return [ordered]@{
-        __typename = 'CheckRun'; name = $Name; workflowName = $Workflow; status = $Status; conclusion = $Conclusion
-        detailsUrl = "https://github.com/example/repo/actions/runs/$Run/job/1$Run"
-    }
-}
-
 # A commit on top of origin/main that adds one file whose name may hold
 # characters Windows cannot write to disk (a line feed): built by
 # git fast-import, so no working tree is involved. Returns its sha.
