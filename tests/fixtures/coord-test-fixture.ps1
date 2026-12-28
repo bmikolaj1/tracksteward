@@ -112,6 +112,31 @@ function New-CoordStatusContext([string]$Context, [string]$State = 'SUCCESS') {
     return [ordered]@{ __typename = 'StatusContext'; context = $Context; state = $State }
 }
 
+# A check run with the fields gh adds for GitHub Actions: its workflow and its
+# run (in detailsUrl).
+function New-CoordActionsRun([string]$Name, [string]$Workflow, [string]$Run, [string]$Conclusion = 'SUCCESS', [string]$Status = 'COMPLETED') {
+    return [ordered]@{
+        __typename = 'CheckRun'; name = $Name; workflowName = $Workflow; status = $Status; conclusion = $Conclusion
+        detailsUrl = "https://github.com/example/repo/actions/runs/$Run/job/1$Run"
+    }
+}
+
+# A commit on top of origin/main that adds one file whose name may hold
+# characters Windows cannot write to disk (a line feed): built by
+# git fast-import, so no working tree is involved. Returns its sha.
+function New-CoordOddNameCommit {
+    param($Fx, [string]$Branch, [string]$QuotedPath)
+    Invoke-HookTestGit $Fx.Work @('fetch', '--quiet', 'origin')
+    $from = Get-CoordGitOut $Fx.Work @('rev-parse', 'origin/main')
+    $feed = "blob`nmark :1`ndata 1`nx`ncommit refs/heads/$Branch`ncommitter t <test@example.com> 1700000000 +0000`ndata 1`nm`nfrom $from`nM 100644 :1 `"$QuotedPath`"`n"
+    $file = Join-Path $Fx.Base "$Branch.fi"
+    [System.IO.File]::WriteAllText($file, $feed, $coordUtf8)
+    & cmd.exe /d /c "git -C `"$($Fx.Work)`" fast-import --quiet --force < `"$file`"" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fixture fast-import failed (exit $LASTEXITCODE)" }
+    Invoke-HookTestGit $Fx.Work @('push', '--quiet', '--force', 'origin', "refs/heads/${Branch}:refs/heads/$Branch")
+    return (Get-CoordGitOut $Fx.Work @('rev-parse', "refs/heads/$Branch"))
+}
+
 function New-CoordPrJson {
     param([int]$Number, [string]$Head, [string]$HeadRef, [string]$State = 'OPEN', [string]$Base = 'main',
         [bool]$Draft = $false, [string]$Mergeable = 'MERGEABLE', [object[]]$Checks = @(), [string]$MergeCommit = '',

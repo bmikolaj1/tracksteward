@@ -78,6 +78,9 @@
 #        proof; D1 is the proof)
 #   D7   a branch name a shell would act on (feat;calc): no command is printed
 #        without the flag, and the flag still deletes it
+#   V25  the steps the skill gives by hand: branch names quoted, the same rule
+#        for them as this script, the base fetched by its exact name; and the
+#        README names -DeleteBranch
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\merge-verify.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -761,6 +764,25 @@ Invoke-HookTestGit $c.Fx.Launch @('config', 'remote.origin.fetch', '+refs/heads/
 $r = Invoke-Verify $c (Get-MergedJson $c)
 Assert-Verify 'V24' $r 'OK' 0 @('merge', 'on origin/main', 'checkout ff')
 Assert-Coord 'V24 the launch checkout fast-forwarded to the merge commit (the base was fetched, not read from a stale origin/main)' ((Get-LaunchHead $c) -ceq $c.Merge) "head=$(Get-LaunchHead $c) merge=$($c.Merge)"
+
+# V25: the commands the skill gives for the same steps by hand, and the README's sentence about this script.
+Write-Host "(V25) the steps by hand in the skill, and the README"
+$repoTop = Split-Path -Parent $coordScriptsDir
+$skillText = [System.IO.File]::ReadAllText((Join-Path $repoTop 'skills/coordinate/SKILL.md'), $coordUtf8)
+$branchCmds = @([regex]::Matches($skillText, '`((?:git|gh) [^`]*<branch>[^`]*)`') | ForEach-Object { $_.Groups[1].Value -replace '\s+', ' ' })
+Assert-Coord 'V25 the skill gives at least three commands that take a branch name' ($branchCmds.Count -ge 3) ($branchCmds -join ' || ')
+foreach ($bc in $branchCmds) {
+    $bare = $bc -replace "'[^']*'", ''
+    Assert-Coord "V25 the branch name is inside single quotes: $bc" (-not $bare.Contains('<branch>'))
+}
+$scriptText = [System.IO.File]::ReadAllText((Join-Path $coordScriptsDir 'merge-verify.ps1'), $coordUtf8)
+$plain = '[A-Za-z0-9._/-]+'
+Assert-Coord 'V25 the skill names the characters a branch name may hold in a command, the same as this script' ($skillText.Contains($plain) -and $skillText.Contains('it does not start with `-`') -and $scriptText.Contains("\A$plain\z"))
+$step5 = [regex]::Match($skillText, '(?s)\*\*Verify on origin\.\*\*.*?merge-base --is-ancestor').Value
+Assert-Coord 'V25 step 5 fetches the base by its exact name before the ancestor test' ($step5.Contains('+refs/heads/main:refs/remotes/origin/main')) $step5
+$readme = [System.IO.File]::ReadAllText((Join-Path $repoTop 'README.md'), $coordUtf8)
+$bullet = [regex]::Match($readme, '(?s)- `merge-verify\.ps1`:.*?(?=\r?\n- `)').Value
+Assert-Coord 'V25 the README says the branch is deleted only with -DeleteBranch' ($bullet.Contains('-DeleteBranch')) $bullet
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""

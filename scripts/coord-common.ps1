@@ -1159,20 +1159,84 @@ function Test-CoordInScope {
     return $true
 }
 
-# gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). CheckRun:
+# Text that other people wrote (a file, check or branch name, a PR title), made
+# safe to print on one line: every control, format or line-separator character
+# is spelled out as <U+000A>. With $Max above 0 a longer text is cut there and
+# ends in '...'. For output only: a scope test or a git call gets the real text.
+function Format-CoordShown([string]$Text, [int]$Max = 0) {
+    $cut = ($Max -gt 0 -and $Text.Length -gt $Max)
+    if ($cut) { $Text = $Text.Substring(0, $Max) }
+    $odd = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]'
+    if ($Text -match $odd) {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($c in $Text.ToCharArray()) {
+            if ([string]$c -match $odd) { [void]$sb.Append(('<U+{0:X4}>' -f [int]$c)) }
+            else { [void]$sb.Append($c) }
+        }
+        $Text = $sb.ToString()
+    }
+    if ($cut) { $Text += '...' }
+    return $Text
+}
+
+# The GitHub Actions run id in a check run's detailsUrl, or 0. Ids grow: a newer
+# run of a repository has a higher one.
+function Get-CoordRunId($Check) {
+    $p = $Check.PSObject.Properties['detailsUrl']
+    if ($p -and [string]$p.Value -match '/actions/runs/([0-9]{1,18})(?:/|\z)') { return [long]$Matches[1] }
+    return [long]0
+}
+
+# The detailsUrl of every CANCELLED run in $Rollup that a newer run of the same
+# check replaced. `gh pr view` lists both and does not name the event that
+# started a run; `gh pr checks` does, and lists only the newest run per name,
+# workflow and event. So two things must hold, or the run is not in the answer
+# and counts as failing:
+#   - the rollup has a run of the same workflow and name (ordinal) with a higher
+#     run id that did or does real work: not SKIPPED, NEUTRAL or CANCELLED;
+#   - `gh pr checks` lists that newer run and no longer lists the cancelled one.
+# gh is asked only when the first holds. A run that FAILED is never in the answer.
+function Get-CoordReplacedRuns($Rollup, [int]$Pr, [string]$OriginUrl) {
+    if ($Pr -le 0 -or -not $OriginUrl) { return @() }
+    $runs = @(foreach ($c in @($Rollup)) {
+            if ($null -eq $c) { continue }
+            $q = $c.PSObject.Properties
+            $id = Get-CoordRunId $c
+            if (-not $id -or -not $q['workflowName'] -or -not $c.workflowName -or -not $q['name'] -or -not $c.name -or -not $q['status'] -or -not $q['conclusion']) { continue }
+            [pscustomobject]@{ Id = $id; Url = [string]$c.detailsUrl; Key = [string]$c.workflowName + [char]0 + [string]$c.name; Done = ([string]$c.status -eq 'COMPLETED'); Result = [string]$c.conclusion }
+        })
+    $pairs = @(foreach ($old in $runs) {
+            if (-not $old.Done -or $old.Result -ne 'CANCELLED') { continue }
+            foreach ($new in $runs) {
+                if ($new.Id -gt $old.Id -and [string]::Equals($new.Key, $old.Key, [System.StringComparison]::Ordinal) -and
+                    -not ($new.Done -and @('SKIPPED', 'NEUTRAL', 'CANCELLED') -contains $new.Result)) { [pscustomobject]@{ Old = $old.Url; New = $new.Url } }
+            }
+        })
+    if (-not $pairs.Count) { return @() }
+    $r = Invoke-CoordGhJson @('pr', 'checks', "$Pr", '--repo', $OriginUrl, '--json', 'link')
+    if (-not $r.Ok -or -not ($r.Data -is [array])) { return @() }
+    $links = @($r.Data | ForEach-Object { if ($_ -and $_.PSObject.Properties['link']) { [string]$_.link } })
+    return @($pairs | Where-Object { $links -ccontains $_.New -and $links -cnotcontains $_.Old } | ForEach-Object { $_.Old })
+}
+
+# gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). With
+# -Pr and -OriginUrl a cancelled run that a newer one replaced
+# (Get-CoordReplacedRuns) is in no list; without them it fails. CheckRun:
 # status other than COMPLETED is pending; conclusion SUCCESS, NEUTRAL or
 # SKIPPED passes; anything else fails. StatusContext: SUCCESS passes, PENDING
 # or EXPECTED is pending, anything else fails. An item of neither shape fails,
 # and so does a null item: dropping it could leave zero checks, which reads as
 # "nothing to wait for".
 function Get-CoordCheckSummary {
-    param($Rollup)
+    param($Rollup, [int]$Pr = 0, [string]$OriginUrl = '')
+    $replaced = @(Get-CoordReplacedRuns $Rollup $Pr $OriginUrl)
     $pass = New-Object System.Collections.Generic.List[string]
     $pending = New-Object System.Collections.Generic.List[string]
     $fail = New-Object System.Collections.Generic.List[string]
     foreach ($c in @($Rollup)) {
         if ($null -eq $c) { $fail.Add('<null check entry>'); continue }
         $props = $c.PSObject.Properties
+        if ($props['conclusion'] -and [string]$c.conclusion -eq 'CANCELLED' -and $props['detailsUrl'] -and $replaced -ccontains [string]$c.detailsUrl) { continue }
         $name = if ($props['name'] -and $c.name) { [string]$c.name } elseif ($props['context'] -and $c.context) { [string]$c.context } else { '<unnamed check>' }
         if ($props['status'] -and $c.status) {
             if ([string]$c.status -ne 'COMPLETED') { $pending.Add($name) }

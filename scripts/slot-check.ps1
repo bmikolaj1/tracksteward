@@ -22,6 +22,8 @@
 #           failing (most likely a required check still running), BEHIND,
 #           UNKNOWN, missing or not recognized, or no checks reported while the
 #           repo is not recorded as having no CI (see Checks)
+#           A CANCELLED run that a newer run of the same check replaced does
+#           not count (Get-CoordReplacedRuns)
 #     READY otherwise ("no checks reported" when there are none and CI is
 #           `none`; mergeStateStatus CLEAN, HAS_HOOKS and UNSTABLE pass)
 #   or, when it could not check at all (gh or git failure, invalid gh output
@@ -73,8 +75,11 @@ $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'coord-common.ps1')
 Initialize-CoordConsole
 
+# Every line goes out through here, so no name or title in it can start a line of its own.
+function Write-Line([string]$Text) { Write-Output (Format-CoordShown $Text) }
+
 function Exit-CouldNotCheck([string]$Reason) {
-    Write-Output "SLOT-CHECK #${Pr}: COULD NOT CHECK - $Reason"
+    Write-Line "SLOT-CHECK #${Pr}: COULD NOT CHECK - $Reason"
     exit 2
 }
 
@@ -151,7 +156,7 @@ $baseTip = Invoke-CoordGit $repoRoot @('rev-parse', '--verify', '--quiet', "refs
 if ($baseTip.Code -ne 0 -or -not (Test-CoordSha40 $baseTip.Out[0])) { Exit-CouldNotCheck "could not read origin/$base" }
 $files = @($cf.Files)
 $outside = @($files | Where-Object { -not (Test-CoordInScope $_ $globs) })
-$checks = Get-CoordCheckSummary $pv.statusCheckRollup
+$checks = Get-CoordCheckSummary $pv.statusCheckRollup $Pr $originUrl
 
 $hold = New-Object System.Collections.Generic.List[string]
 $wait = New-Object System.Collections.Generic.List[string]
@@ -206,18 +211,18 @@ if ($total -eq 0) {
 }
 
 $draftTag = if ($pv.PSObject.Properties['isDraft'] -and $pv.isDraft -eq $true) { ' [DRAFT]' } else { '' }
-Write-Output "PR #$Pr $($pv.state)$draftTag base=$base head=$headRef @ $head (origin: $fetched)"
-Write-Output "scope ($scopeFrom): $($globs -join ', ')"
-Write-Output "files: $($files.Count) changed, $($outside.Count) out of scope"
-foreach ($o in $outside) { Write-Output "  OUT: $o" }
+Write-Line "PR #$Pr $($pv.state)$draftTag base=$base head=$headRef @ $head (origin: $fetched)"
+Write-Line "scope ($scopeFrom): $($globs -join ', ')"
+Write-Line "files: $($files.Count) changed, $($outside.Count) out of scope"
+foreach ($o in $outside) { Write-Line "  OUT: $o" }
 $checkLine = "checks: $($checks.Pass.Count) passed, $($checks.Pending.Count) pending, $($checks.Fail.Count) failing"
 if ($checks.Pending.Count) { $checkLine += "; pending: $($checks.Pending -join ', ')" }
 if ($checks.Fail.Count) { $checkLine += "; failing: $($checks.Fail -join ', ')" }
-Write-Output $checkLine
-Write-Output "mergeable: $mergeable; mergeStateStatus: $(if ($mergeState) { $mergeState } else { '<missing>' })"
+Write-Line $checkLine
+Write-Line "mergeable: $mergeable; mergeStateStatus: $(if ($mergeState) { $mergeState } else { '<missing>' })"
 
-if ($hold.Count) { Write-Output "SLOT-CHECK #$Pr @${head}: HOLD - $(@($hold) + @($wait) -join '; ')"; exit 1 }
-if ($wait.Count) { Write-Output "SLOT-CHECK #$Pr @${head}: WAIT - $($wait -join '; ')"; exit 1 }
+if ($hold.Count) { Write-Line "SLOT-CHECK #$Pr @${head}: HOLD - $(@($hold) + @($wait) -join '; ')"; exit 1 }
+if ($wait.Count) { Write-Line "SLOT-CHECK #$Pr @${head}: WAIT - $($wait -join '; ')"; exit 1 }
 $okWhy = if ($total -eq 0) { "$($files.Count) file(s) in scope; no checks reported (CI: none)" } else { "$($files.Count) file(s) in scope; $($checks.Pass.Count) check(s) passed" }
-Write-Output "SLOT-CHECK #$Pr @${head}: READY - $okWhy"
+Write-Line "SLOT-CHECK #$Pr @${head}: READY - $okWhy"
 exit 0

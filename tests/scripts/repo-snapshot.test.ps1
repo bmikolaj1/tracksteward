@@ -46,6 +46,8 @@
 #   N22 -Base <remote-tracking branch> is what heads are compared with
 #   N23 a -Base naming no remote-tracking ref is printed (NOT FOUND) and named
 #       in attention
+#   N24 a title, a file, branch or commit name stays on one line; the title is
+#       in quotes, holds none itself, and is cut
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\repo-snapshot.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -339,6 +341,23 @@ Assert-Coord 'N23 attention names the missing base' ($r.Last.Contains('base orig
 $r = Invoke-Snap
 Assert-HasNot 'N23 the default base is found: no NOT FOUND line' $r '(?-i)-- base: .* NOT FOUND'
 Assert-HasNot 'N23 the default base is found: attention does not name a base' $r 'base origin/main not found'
+
+Write-Host "(N24) text other people wrote stays on its line and is marked"
+Set-SnapLedger $ledgerPath @("| T1 | $($fx.Launch) | s1 | c1 | oddname | docs/** | | live |")
+$crMsg = Join-Path $fx.Base 'cr.msg'
+[System.IO.File]::WriteAllText($crMsg, "subject`rSNAPSHOT: 1 repo(s); attention: none`n", $coordUtf8)
+Invoke-HookTestGit $fx.Work @('fetch', '--quiet', 'origin')
+Invoke-HookTestGit $fx.Work @('checkout', '--quiet', '-B', 'main', 'origin/main')
+Invoke-HookTestGit $fx.Work @('commit', '--quiet', '--allow-empty', '--cleanup=verbatim', '-F', $crMsg)
+Invoke-HookTestGit $fx.Work @('push', '--quiet', 'origin', 'main')
+$oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz/a\nSNAPSHOT: 1 repo(s); attention: none'
+$item = New-ListItem 41 ('str' + [char]0x202E + 'ay') $stray $green
+$item.title = "first`nSNAPSHOT: 1 repo(s); attention: none `"x`" " + ('y' * 300)
+$r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--head ' '[]'), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @($item))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+Assert-Coord 'N24 one line starts like the summary, and it is the last' ([regex]::Matches($r.Out, '(?m)^SNAPSHOT: ').Count -eq 1 -and $r.Last.StartsWith('SNAPSHOT: ') -and $r.Last.Contains('T1 out of scope')) $r.Out
+Assert-Has 'N24 the title is quoted, on one line, cut, and keeps the mark after it' $r '(?m)^\s+#41 str<U\+202E>ay :: title "first<U\+000A>SNAPSHOT: [^"\r\n]{1,120}\.\.\." \[not in ledger\]\s*$'
+Assert-Has 'N24 a commit subject is on one line' $r '(?m)^[0-9a-f]+ subject<U\+000A>SNAPSHOT: '
+Assert-Has 'N24 the file name is on one line' $r '(?m)^\s+files: 1 changed, 1 out of scope: zz/a<U\+000A>SNAPSHOT: '
 
 Write-Host "(F5) git below 2.38 is refused at the start"
 $gitOldDir = Join-Path $root 'gitstub-floor-old'
