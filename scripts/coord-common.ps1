@@ -1135,8 +1135,12 @@ function ConvertTo-CoordGlobRegex([string]$Glob) {
 # Case-sensitive; with -IgnoreCase (for the scope guard:
 # NTFS paths ignore case)
 # positive and '!' globs alike are matched ignoring case.
+# -GitPath: $Path is a name as git has it, where '/' is the only separator. A '\'
+# is then a character of the name (Windows cannot check such a file out). Folded,
+# it could put the file in a folder it is not in, so it is never in scope.
 function Test-CoordInScope {
-    param([string]$Path, [string[]]$Globs, [switch]$IgnoreCase)
+    param([string]$Path, [string[]]$Globs, [switch]$IgnoreCase, [switch]$GitPath)
+    if ($GitPath -and $Path.Contains('\')) { return $false }
     $opt = [System.Text.RegularExpressions.RegexOptions]::None
     if ($IgnoreCase) { $opt = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant }
     # Not verified off Windows. There a '\' may be a literal character of a
@@ -1161,21 +1165,22 @@ function Test-CoordInScope {
 
 # Text that other people wrote (a file, check or branch name, a PR title), made
 # safe to print on one line: a control, format or line-separator character is
-# spelled out as <U+000A>. Not spelled out, and unable to break a line: a format
-# character above U+FFFF, and in Windows PowerShell 5.1 the soft hyphen. With $Max above 0 a longer text is cut there and
+# spelled out as <U+000A>; a tab stays (git prints one). U+00AD is named because
+# \p{Cf} misses it in Windows PowerShell 5.1, and a surrogate pair is matched
+# whole. With $Max above 0 a longer text is cut there (never inside a pair) and
 # ends in '...'. For output only: a scope test or a git call gets the real text.
 function Format-CoordShown([string]$Text, [int]$Max = 0) {
     $cut = ($Max -gt 0 -and $Text.Length -gt $Max)
-    if ($cut) { $Text = $Text.Substring(0, $Max) }
-    $odd = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]'
-    if ($Text -match $odd) {
-        $sb = New-Object System.Text.StringBuilder
-        foreach ($c in $Text.ToCharArray()) {
-            if ([string]$c -match $odd) { [void]$sb.Append(('<U+{0:X4}>' -f [int]$c)) }
-            else { [void]$sb.Append($c) }
-        }
-        $Text = $sb.ToString()
+    if ($cut) {
+        if ([char]::IsHighSurrogate($Text[$Max - 1])) { $Max-- }
+        $Text = $Text.Substring(0, $Max)
     }
+    $Text = [regex]::Replace($Text, '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\xAD-[\t]]|[\uD800-\uDBFF][\uDC00-\uDFFF]', {
+            param($m)
+            if ($m.Value.Length -eq 1) { return ('<U+{0:X4}>' -f [int]$m.Value[0]) }
+            if ([System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($m.Value, 0) -ne [System.Globalization.UnicodeCategory]::Format) { return $m.Value }
+            return ('<U+{0:X4}>' -f [char]::ConvertToUtf32($m.Value, 0))
+        })
     if ($cut) { $Text += '...' }
     return $Text
 }
@@ -1307,15 +1312,22 @@ function ConvertFrom-CoordGitPath([string]$Shown) {
 # No -z: PowerShell takes a carriage return in git's output for a line end, so
 # a name holding one would come back changed. Without it git writes such a name
 # in quotes with C escapes, one per line, and ConvertFrom-CoordGitPath reads it
-# back. Pass $Base as a full ref
+# back. --name-status, not --name-only: Windows PowerShell 5.1 drops a byte order
+# mark at the start of git's output, so the output must not start with a name; a
+# line that is not a status and a name is an error. Pass $Base as a full ref
 # (refs/remotes/origin/<b>): a local branch or tag named origin/<b> would
 # otherwise win the name lookup.
 function Get-CoordChangedFiles {
     param([string]$Repo, [string]$Base, [string]$Head)
-    $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', "$Base...$Head")
+    $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'diff', '--name-status', '--no-renames', "$Base...$Head")
     if ($r.Code -ne 0) { return [pscustomobject]@{ Ok = $false; Files = @(); Error = "git diff $Base...$Head failed (exit $($r.Code))" } }
-    $files = @($r.Out | Where-Object { $_ } | ForEach-Object { ConvertFrom-CoordGitPath $_ })
-    return [pscustomobject]@{ Ok = $true; Files = [string[]]$files; Error = $null }
+    $files = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $r.Out) {
+        if (-not $line) { continue }
+        if ($line -cnotmatch '\A[A-Z]\t(.+)\z') { return [pscustomobject]@{ Ok = $false; Files = @(); Error = "git diff $Base...$Head printed a list that cannot be read" } }
+        $files.Add((ConvertFrom-CoordGitPath $Matches[1]))
+    }
+    return [pscustomobject]@{ Ok = $true; Files = $files.ToArray(); Error = $null }
 }
 
 # `git merge-tree --write-tree` (git 2.38+): what merging $Head into $Base
@@ -1327,7 +1339,9 @@ function Get-CoordConflictPreview {
     $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'merge-tree', '--write-tree', '--name-only', '--no-messages', $Base, $Head)
     if ($r.Code -eq 0) { return [pscustomobject]@{ State = 'clean'; Files = @() } }
     if ($r.Code -eq 1 -and $r.Out.Count -ge 1 -and (Test-CoordSha40 $r.Out[0].Trim())) {
-        $files = @($r.Out | Select-Object -Skip 1 | Where-Object { $_ } | Sort-Object -Unique)
+        # Not Sort-Object -Unique: it takes two names that differ only by case or an invisible character for one.
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $files = @($r.Out | Select-Object -Skip 1 | Where-Object { $_ -and $seen.Add($_) } | Sort-Object)
         return [pscustomobject]@{ State = 'conflicts'; Files = [string[]]$files }
     }
     return [pscustomobject]@{ State = 'failed'; Files = @() }

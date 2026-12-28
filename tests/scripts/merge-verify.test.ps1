@@ -48,6 +48,12 @@
 #   V21  the open-PR check fails (gh) -> unknown, PROBLEM, branch kept
 #   V22  the push URL differs from the fetch URL (pushInsteadOf) -> kept, PROBLEM
 #   V23  two push URLs, the first equal to the fetch URL -> kept, PROBLEM
+#   V27  a head name with a double quote, which cannot be handed to git here, is
+#        kept, never "already gone", and a base with one is not checked; a base or
+#        a checked-out branch that differs from main only by an invisible
+#        character does not fast-forward main; a live row whose branch differs
+#        from the merged one only that way still gets its NOTIFY line; origin's
+#        default branch is read whole, also with a no-break space at its end
 #   Not covered by a row: a delete whose push exits non-zero while the re-read
 #   shows the ref gone ("unknown: ..."); no fixture produces it.
 #   N1-N13 (NOTIFY lines after an OK verdict; -Ledger scratch
@@ -796,6 +802,42 @@ Assert-Coord 'V25 the snapshot step fetches the base by its exact name too' ($st
 $readme = [System.IO.File]::ReadAllText((Join-Path $repoTop 'README.md'), $coordUtf8)
 $bullet = [regex]::Match($readme, '(?s)- `merge-verify\.ps1`:.*?(?=\r?\n- `)').Value
 Assert-Coord 'V25 the README says the branch is deleted only with -DeleteBranch' ($bullet.Contains('-DeleteBranch')) $bullet
+
+Write-Host "(V27) names git or PowerShell would read as another name"
+$c = New-MergedCase 'v27a'
+$r = Invoke-Verify $c (Get-MergedJson $c -HeadRef 'fe"at')
+Assert-Verify 'V27-quote' $r 'OK' 0 @('branch kept', 'double quote')
+Assert-Coord 'V27-quote feat is still on origin' (Test-RemoteBranch $c)
+$zwj = [string][char]0x200D
+$c = New-MergedCase 'v27b'
+Invoke-HookTestGit $c.Fx.Work @('push', '--quiet', 'origin', "$($c.Merge):refs/heads/main$zwj")
+$r = Invoke-Verify $c (Get-MergedJson $c -Base "main$zwj")
+Assert-Coord 'V27-base main is not fast-forwarded to it' ((Get-LaunchHead $c) -ceq $c.Before) $r.Out
+Assert-Coord 'V27-base says why' ($r.Last.Contains("checkout skipped: on 'main', not on main<U+200D>")) $r.Last
+foreach ($pair in @(@('v27d', ('main' + [char]0x2028), 'main<U+2028>'), @('v27e', ([char]0xFEFF + 'main'), '<U+FEFF>main'))) {
+    $c = New-MergedCase $pair[0]
+    Invoke-HookTestGit $c.Fx.Launch @('checkout', '--quiet', '-b', $pair[1])
+    $r = Invoke-Verify $c (Get-MergedJson $c)
+    Assert-Coord "V27-checkout $($pair[2]) is not fast-forwarded" ((Get-LaunchHead $c) -ceq $c.Before) $r.Out
+    Assert-Coord "V27-checkout $($pair[2]) says why" ($r.Last.Contains("checkout skipped: on '$($pair[2])', not on main")) $r.Last
+}
+$c = New-MergedCase 'v27f'
+$r = Invoke-Verify $c (Get-MergedJson $c -Base 'ma"in')
+Assert-CouldNotCheck 'V27-quote-base' $r 'double quote'
+Assert-Untouched 'V27-quote-base' $c
+$c = New-MergedCase 'v27c'
+$led = New-NotifyLedger $c 'v27c' @((New-NotifyRow 'like' $c.Fx.Launch 'local_aaa' "feat$zwj" 'RUNNING'))
+$r = Invoke-Verify $c (Get-NotifyJson $c) -Extra "-Ledger `"$led`""
+Assert-Verify 'V27-notify' $r 'OK' 0
+Assert-Coord 'V27-notify the row gets its line' ($r.Out -match '(?m)^NOTIFY like \(local_aaa\): #7 merged ') $r.Out
+
+$nbsp = [string][char]0xA0
+$c = New-MergedCase 'v27g' "dev$nbsp"
+Invoke-HookTestGit $c.Fx.Origin @('symbolic-ref', 'HEAD', "refs/heads/dev$nbsp")
+Invoke-HookTestGit $c.Fx.Origin @('config', 'receive.denyDeleteCurrent', 'ignore')
+$r = Invoke-Verify $c (Get-MergedJson $c)
+Assert-Verify 'V27-default' $r 'OK' 0 @("is origin's default branch")
+Assert-Coord 'V27-default it is still on origin' (Test-RemoteBranch $c)
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""

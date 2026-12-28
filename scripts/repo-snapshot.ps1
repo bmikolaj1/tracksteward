@@ -35,7 +35,7 @@
 #     those of a fork whose branch is called main); a failed one, or a list that cannot be
 #     read, is an attention item.
 #   - ONE last line: SNAPSHOT: <n> repo(s); attention: <items | none>.
-#     A refusal (git older than 2.38, or no git) prints instead the one line
+#     A refusal (git older than 2.38, no git, or a double quote in -Base) prints instead the one line
 #     `REPO-SNAPSHOT: NOT RUN - <why>`, exit 2, before any section.
 # A PR title is printed as `title "..."`, cut at 100 characters, a double quote in
 # it as a single one; it, the branch,
@@ -73,6 +73,8 @@ function Write-Line([string]$Text) { Write-Output (Format-CoordShown $Text) }
 # git below 2.38 (or none) is refused before any section is printed: a one-line error, exit 2.
 $gitFloor = Test-CoordGitFloor
 if (-not $gitFloor.Ok) { Write-Line "REPO-SNAPSHOT: NOT RUN - $($gitFloor.Error)"; exit 2 }
+# Windows PowerShell 5.1 hands git a name without its double quote: another branch. Refused in every PowerShell.
+if ($Base.Contains('"')) { Write-Line "REPO-SNAPSHOT: NOT RUN - the base '$Base' has a double quote in its name, which is not handed to git"; exit 2 }
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 
 # `powershell.exe -File` hands a comma list over as ONE string, so split it here.
@@ -150,7 +152,7 @@ function Get-HeadDetail {
     if (-not $cf.Ok) { $lines.Add("${Indent}files: unknown ($($cf.Error))") }
     elseif ($null -eq $Globs) { $lines.Add("${Indent}files: $($cf.Files.Count) changed (no scope declared)") }
     else {
-        $outside = @($cf.Files | Where-Object { -not (Test-CoordInScope $_ $Globs) })
+        $outside = @($cf.Files | Where-Object { -not (Test-CoordInScope $_ $Globs -GitPath) })
         $tail = ''
         if ($outside.Count) {
             $tail = ': ' + ((@($outside | Select-Object -First 8)) -join ', ')
@@ -186,9 +188,10 @@ foreach ($repo in $Repos) {
         if ($baseName -ceq 'HEAD') {
             # A pointer to origin's default branch: fetch the branch it names (none: said below too).
             $to = Invoke-CoordGit $repo @('symbolic-ref', '--quiet', $baseRef)
-            $baseName = if ($to.Code -eq 0 -and $to.Out.Count) { $to.Out[0].Trim() -replace '^refs/remotes/origin/', '' } else { '' }
+            $baseName = if ($to.Code -eq 0 -and $to.Out.Count) { $to.Out[0] -creplace '\Arefs/remotes/origin/', '' } else { '' }
         }
-        $fb = if ($baseName) { Invoke-CoordGit $repo @('fetch', '--quiet', 'origin', "+refs/heads/${baseName}:refs/remotes/origin/$baseName") } else { [pscustomobject]@{ Code = 0 } }
+        # A quoted name is not handed to git (as for -Base above): said as a failed fetch.
+        $fb = if ($baseName.Contains('"')) { [pscustomobject]@{ Code = 1 } } elseif ($baseName) { Invoke-CoordGit $repo @('fetch', '--quiet', 'origin', "+refs/heads/${baseName}:refs/remotes/origin/$baseName") } else { [pscustomobject]@{ Code = 0 } }
         if ($fb.Code -ne 0 -and (Invoke-CoordGit $repo @('rev-parse', '--verify', '--quiet', $baseRef)).Code -eq 0) {
             Write-Line "-- fetch of ${Base}: FAILED (exit $($fb.Code)) - everything compared with it below may be stale"
             $attention.Add("$leaf fetch of $Base failed")
@@ -204,7 +207,8 @@ foreach ($repo in $Repos) {
     Write-Line "-- $Base"
     # -z: a subject may hold a bare carriage return, which would read as a line end.
     ((Invoke-CoordGit $repo @('log', '-z', '--format=%h %s', '-3', $baseRef)).Out -join "`n") -split [string][char]0 | Where-Object { $_ } | ForEach-Object { Write-Line $_ }
-    $branch = (Invoke-CoordGit $repo @('branch', '--show-current')).Out | Select-Object -First 1
+    # The full ref: PowerShell drops a byte order mark that git prints first.
+    $branch = ((Invoke-CoordGit $repo @('symbolic-ref', '--quiet', 'HEAD')).Out | Select-Object -First 1) -creplace '\Arefs/heads/', ''
     $dirty = @((Invoke-CoordGit $repo @('status', '--short')).Out | Where-Object { $_ }).Count
     $ab = (Invoke-CoordGit $repo @('rev-list', '--left-right', '--count', "$baseRef...HEAD")).Out | Select-Object -First 1
     Write-Line "-- local: branch=$branch dirty=$dirty (behind/ahead ${Base}: $ab)"
@@ -263,6 +267,12 @@ foreach ($repo in $Repos) {
     elseif ($null -ne $ledgerRows -and $tracks.Count -eq 0) { Write-Line "   (no ledger rows for this repo)" }
     foreach ($t in $tracks) {
         $name = if ($t.Track) { $t.Track } else { $t.Branch }
+        # Not handed to git, as for -Base above.
+        if ($t.Branch.Contains('"')) {
+            Write-Line "   [$name] $($t.Branch): not checked (a name with a double quote is not handed to git)"
+            if (-not (Test-CoordRowTerminal $t.Status)) { $attention.Add("$name branch not checked") }
+            continue
+        }
         $hr = Invoke-CoordGit $repo @('rev-parse', '--verify', '--quiet', "refs/remotes/origin/$($t.Branch)^{commit}")
         $where = 'origin'
         if ($hr.Code -ne 0 -or -not $hr.Out.Count) {
@@ -306,7 +316,7 @@ foreach ($repo in $Repos) {
     }
 
     Write-Line "-- remote branches"
-    (Invoke-CoordGit $repo @('branch', '-r')).Out | Where-Object { $_ -notmatch 'HEAD' } | ForEach-Object { Write-Line "   $($_.Trim())" }
+    (Invoke-CoordGit $repo @('branch', '-r')).Out | Where-Object { $_ -notmatch 'HEAD' } | ForEach-Object { Write-Line "   $($_.Trim(' '))" }
 
     # Worktrees from the porcelain list: path, branch, lock (+ pid check), prunable.
     Write-Line "-- worktrees"
@@ -348,13 +358,12 @@ foreach ($repo in $Repos) {
                 if (-not $byRef.ContainsKey($k)) { $byRef[$k] = New-Object System.Collections.Generic.List[object] }
                 $byRef[$k].Add($m)
             }
-            $locals = @((Invoke-CoordGit $repo @('for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads')).Out | Where-Object { $_ })
+            $locals = @((Invoke-CoordGit $repo @('for-each-ref', '--format=%(objectname) %(refname:short)', 'refs/heads')).Out | Where-Object { $_ })
             $found = 0
             foreach ($entry in $locals) {
-                $sp = $entry.LastIndexOf(' ')
-                $b = $entry.Substring(0, $sp)
-                $tip = $entry.Substring($sp + 1)
-                if ($b -ceq 'main' -or $b -ceq 'master' -or $b -ceq $branch) { continue }
+                # The sha first, so that the output never starts with a name (PowerShell drops a byte order mark there).
+                $tip, $b = $entry -split ' ', 2
+                if ([string]::Equals($b, 'main', 'Ordinal') -or [string]::Equals($b, 'master', 'Ordinal') -or [string]::Equals($b, $branch, 'Ordinal')) { continue }
                 if (-not $byRef.ContainsKey($b)) { continue }
                 $prs = $byRef[$b].ToArray()
                 $nums = ($prs | ForEach-Object { "#$($_.number)" }) -join ', '
@@ -417,6 +426,8 @@ foreach ($repo in $Repos) {
     Write-Line ""
 }
 
-$items = @($attention | Select-Object -Unique)
+# Not Select-Object -Unique: it takes two names that differ only by an invisible character for one.
+$seenItems = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+$items = @($attention | Where-Object { $seenItems.Add($_) })
 $att = if ($items.Count) { $items -join ', ' } else { 'none' }
 Write-Line "SNAPSHOT: $($Repos.Count) repo(s); attention: $att"

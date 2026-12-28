@@ -20,7 +20,7 @@
 #      prints the command it would have run (the branch part reads "kept:
 #      -DeleteBranch not given; would run: ..."), unless the branch name holds
 #      a character a shell would act on, when it prints no command. Never deleted, flag or not: a
-#      fork PR (gh must state isCrossRepository), the base branch, origin's
+#      fork PR (gh must state isCrossRepository), a name with a double quote, the base branch, origin's
 #      default branch (read from origin with `ls-remote --symref`; unreadable
 #      or naming no branch -> not deleted), main, master, a branch an open PR
 #      still uses as its base or head, a merge not verified on origin, or an
@@ -64,7 +64,7 @@
 # config WARN. A deliberate skip is information and stays OK.
 # Exit: 0 OK, 1 PROBLEM or NOT MERGED, 2 could not check (-Repo is not a git
 # working tree or reads as bare: core.bare=true; it has no origin remote; the
-# first gh pr view or the fetch failed; or invalid gh output).
+# first gh pr view or the fetch failed; invalid gh output; or a double quote in the base's name).
 #
 # Usage: powershell.exe -ExecutionPolicy Bypass -File merge-verify.ps1 -Pr 12 [-Repo <repo>] [-DeleteBranch] [-NoFastForward] [-Ledger <path>]
 # Run it only after the user's merge OK. By default it changes only the launch checkout (a
@@ -121,6 +121,8 @@ if ([string]$pv.state -ne 'MERGED') {
 }
 $mc = [string]$pv.mergeCommit.oid
 $cross = ($pv.isCrossRepository -eq $true)
+# Windows PowerShell 5.1 hands git a name without its double quote: another branch. Refused in every PowerShell.
+if ($base.Contains('"')) { Exit-CouldNotCheck "the base '$base' has a double quote in its name, which is not handed to git" }
 $baseRef = "refs/remotes/origin/$base"
 
 $f = Invoke-CoordGit $repoRoot @('fetch', '--quiet', '--prune', 'origin')
@@ -157,7 +159,7 @@ function Read-RemoteTip([string]$Name) {
 $defaultBranch = ''
 $sym = Invoke-CoordGit $repoRoot @('ls-remote', '--symref', 'origin', 'HEAD')
 if ($sym.Code -eq 0) {
-    foreach ($line in $sym.Out) { if ($line -match '^ref: refs/heads/(\S+)\s+HEAD$') { $defaultBranch = $Matches[1] } }
+    foreach ($line in $sym.Out) { if ($line -cmatch '\Aref: refs/heads/([^\t]+)\tHEAD\z') { $defaultBranch = $Matches[1] } }
 }
 $defaultKnown = [bool]$defaultBranch
 # Every push URL (--all): `git push origin` pushes to all of them, so a delete
@@ -188,6 +190,8 @@ elseif (-not $defaultKnown) { $branchPart = "unknown: origin's default branch co
 elseif ($headRef -ceq $defaultBranch) { $branchPart = "kept: '$headRef' is origin's default branch" }
 elseif (@('main', 'master') -contains $headRef) { $branchPart = "kept: '$headRef' is a protected name (main/master)" }
 elseif (-not $pushSame) { $branchPart = "kept: origin pushes to $($pushUrls.Count) URL(s), not exactly its fetch URL"; $problems.Add('push URL differs') }
+# Not handed to git, as for the base above.
+elseif ($headRef.Contains('"')) { $branchPart = 'kept: a name with a double quote is not handed to git' }
 else {
     $tip = Read-RemoteTip $headRef
     if (-not $tip.Ok) { $branchPart = 'unknown: git ls-remote failed'; $problems.Add('branch read failed') }
@@ -225,9 +229,11 @@ function Get-CheckoutPart {
     if (-not [string]::Equals((ConvertTo-CoordFullPath $gd.Out[0]), (ConvertTo-CoordFullPath $cd.Out[0]), (Get-CoordPathComparison))) {
         return 'skipped: a linked worktree, not the main checkout'
     }
-    $br = Invoke-CoordGit $repoRoot @('branch', '--show-current')
-    $cur = if ($br.Out.Count) { $br.Out[0].Trim() } else { '' }
-    if ($cur -cne $base) { return "skipped: on '$cur', not on $base" }
+    # The full ref, not trimmed: Trim takes a line separator off a name, and PowerShell drops a byte order mark that git prints first.
+    $br = Invoke-CoordGit $repoRoot @('symbolic-ref', '--quiet', 'HEAD')
+    $cur = if ($br.Out.Count) { $br.Out[0] -creplace '\Arefs/heads/', '' } else { '' }
+    # Ordinal: -ceq takes two names that differ only by an invisible character for one.
+    if (-not [string]::Equals($cur, $base, 'Ordinal')) { return "skipped: on '$cur', not on $base" }
     $st = Invoke-CoordGit $repoRoot @('status', '--porcelain', '--untracked-files=no')
     if ($st.Code -ne 0) { $problems.Add('checkout status failed'); return 'failed: git status failed' }
     if (@($st.Out | Where-Object { $_ }).Count) { return 'skipped: tracked change(s) in the checkout' }
@@ -280,7 +286,7 @@ function Get-NotifyOutput {
     # row only, with a line of its own, so one odd row never silences the others.
     $extra = New-Object System.Collections.Generic.List[string]
     $others = @(foreach ($cand in $rows) {
-            if ($cand.Branch -ceq $headRef -or (Test-CoordRowTerminal $cand.Status) -or $cand.Repo -notmatch '[\\/:]') { continue }
+            if ([string]::Equals($cand.Branch, $headRef, 'Ordinal') -or (Test-CoordRowTerminal $cand.Status) -or $cand.Repo -notmatch '[\\/:]') { continue }
             try { if ((Resolve-CoordLedgerRepo $cand.Repo @($repoMain)).Match) { $cand } }
             catch { $extra.Add("NOTIFY: none printed - row '$(if ($cand.Track) { $cand.Track } else { $cand.Branch })': its Repo cell is not a usable path") }
         })

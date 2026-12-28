@@ -25,8 +25,8 @@
 #     READY otherwise ("no checks reported" when there are none and CI is
 #           `none`; mergeStateStatus CLEAN, HAS_HOOKS and UNSTABLE pass)
 #   or, when it could not check at all (gh or git failure, invalid gh output
-#   including a missing or non-boolean isDraft, no scope, a -Ci that is neither
-#   yes nor none):
+#   including a missing or non-boolean isDraft, no scope, a base with a double
+#   quote in its name, a -Ci that is neither yes nor none):
 #                SLOT-CHECK #<n>: COULD NOT CHECK - <reason>
 #
 # Exit: 0 READY, 1 WAIT or HOLD, 2 could not check. Informational only: it is
@@ -115,7 +115,8 @@ else {
         Exit-CouldNotCheck "no -Scope given and no ledger at $ledgerPath"
     }
     try { $rows = @(Read-CoordLedgerTracks $ledgerPath) } catch { Exit-CouldNotCheck "$_" }
-    $mine = @($rows | Where-Object { $_.Branch -ceq $headRef -and $_.Repo -match '[\\/:]' -and (Resolve-CoordLedgerRepo $_.Repo @($repoMain)).Match })
+    # Ordinal, here and for the base below: -ceq takes two names that differ only by an invisible character for one.
+    $mine = @($rows | Where-Object { [string]::Equals($_.Branch, $headRef, 'Ordinal') -and $_.Repo -match '[\\/:]' -and (Resolve-CoordLedgerRepo $_.Repo @($repoMain)).Match })
     # Finished rows (Status led by MERGED or DONE) never own the branch:
     # sequential tracks share one.
     $hits = @($mine | Where-Object { -not (Test-CoordRowTerminal $_.Status) })
@@ -127,6 +128,9 @@ else {
     $scopeFrom = "ledger row '$($hits[0].Track)'"
 }
 if (@($globs | Where-Object { -not $_.StartsWith('!') }).Count -eq 0) { Exit-CouldNotCheck "the scope ($scopeFrom) has no positive glob" }
+
+# Windows PowerShell 5.1 hands git a name without its double quote: another branch. Refused in every PowerShell.
+if ($base.Contains('"')) { Exit-CouldNotCheck "the base '$base' has a double quote in its name, which is not handed to git" }
 
 # Base and PR head from origin.
 $f = Invoke-CoordGit $repoRoot @('fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', "+refs/heads/${base}:refs/remotes/origin/$base")
@@ -153,13 +157,13 @@ if ($anc.Code -ne 0 -and $anc.Code -ne 1) { Exit-CouldNotCheck "git merge-base -
 $baseTip = Invoke-CoordGit $repoRoot @('rev-parse', '--verify', '--quiet', "refs/remotes/origin/$base^{commit}")
 if ($baseTip.Code -ne 0 -or -not (Test-CoordSha40 $baseTip.Out[0])) { Exit-CouldNotCheck "could not read origin/$base" }
 $files = @($cf.Files)
-$outside = @($files | Where-Object { -not (Test-CoordInScope $_ $globs) })
+$outside = @($files | Where-Object { -not (Test-CoordInScope $_ $globs -GitPath) })
 $checks = Get-CoordCheckSummary $pv.statusCheckRollup
 
 $hold = New-Object System.Collections.Generic.List[string]
 $wait = New-Object System.Collections.Generic.List[string]
 if ([string]$pv.state -ne 'OPEN') { $hold.Add("PR is $($pv.state)") }
-if ($base -cne $expectedBase) { $hold.Add("base is $base, not $expectedBase") }
+if (-not [string]::Equals($base, $expectedBase, 'Ordinal')) { $hold.Add("base is $base, not $expectedBase") }
 $isDraft = $pv.PSObject.Properties['isDraft'] -and $pv.isDraft -eq $true
 if ($isDraft) { $hold.Add('PR is a draft') }
 $mergeable = if ($pv.PSObject.Properties['mergeable'] -and $pv.mergeable) { [string]$pv.mergeable } else { 'UNKNOWN' }

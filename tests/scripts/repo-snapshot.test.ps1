@@ -52,6 +52,14 @@
 #       failure and a list that cannot be read reach attention
 #   N26 the base is fetched by its full name, so a narrowed fetch refspec does
 #       not leave it old; a base that cannot be fetched reaches attention
+#   N27 names that differ only by an invisible character stay two names: in
+#       attention, beside a ledger row's branch, and beside main; a branch name
+#       is shown whole (white space at its end, a byte order mark at its start);
+#       a ledger branch with a double quote is not looked up as another branch,
+#       and a -Base with one is refused; -Base origin/HEAD fetches the branch it
+#       names, also with a no-break space at its end;
+#       a file name with a backslash is out of scope. (The ledger row beside #42
+#       is a control.)
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\repo-snapshot.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -425,6 +433,57 @@ $gitOldEnv = @{ PATH = $gitOldDir + [System.IO.Path]::PathSeparator + $env:PATH 
 $x = Invoke-CoordScript -Name 'repo-snapshot.ps1' -Cwd $root -ScriptArgs '' -ExtraEnv $gitOldEnv -ScriptPath $ScriptPath
 $xOut = ([string]$x.Out).Trim()
 Assert-Coord 'F5 repo-snapshot: a git that answers 2.37.9 is refused with exit 2, one line starting "REPO-SNAPSHOT: NOT RUN - " that names git 2.37.9 and the 2.38 floor' ($x.Code -eq 2 -and $xOut.StartsWith('REPO-SNAPSHOT: NOT RUN - ', [System.StringComparison]::Ordinal) -and $xOut -notmatch '[\r\n]' -and $xOut.Contains('git 2.37.9 ') -and $xOut.Contains('2.38')) "code=$($x.Code) out=$($x.Out) err=$($x.Err)"
+
+Write-Host "(N27) names that differ only by an invisible character"
+$zwj = [string][char]0x200D
+$fx7 = New-CoordFixture $root 'fx7'
+$tip7 = Get-CoordGitOut $fx7.Launch @('rev-parse', 'HEAD')
+$likeNames = @('done', "done$zwj", "main$zwj")
+foreach ($b in $likeNames) { Invoke-HookTestGit $fx7.Launch @('branch', $b) }
+Invoke-HookTestGit $fx7.Work @('push', '--quiet', 'origin', "refs/remotes/origin/main:refs/heads/tail$([char]0x2028)")
+$led7 = Join-Path $root 'like7.md'
+Set-SnapLedger $led7 @("| T1 | $($fx7.Launch) | s1 | c1 | row | docs/** | | MERGED |")
+$n = 50
+$merged7 = @(foreach ($b in $likeNames) { $n++; [ordered]@{ number = $n; headRefName = $b; headRefOid = $tip7 } })
+$rules7 = @((New-CoordRule '^pr list .*--state merged' (ConvertTo-J $merged7)), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @((New-ListItem 42 "row$zwj" $tip7 $green)))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra "-Ledger `"$led7`""
+Assert-Coord 'N27 both stale branches reach attention' ($r.Last -match 'stale merged branch done(,|$)' -and $r.Last.Contains('stale merged branch done<U+200D>')) $r.Last
+Assert-Coord 'N27 a branch that looks like main is not taken for main' ($r.Last.Contains('stale merged branch main<U+200D>')) $r.Last
+Assert-Has 'N27 a pull request whose branch looks like a row''s is not that row' $r '(?m)^\s+#42 row<U\+200D> .*\[not in ledger\]\s*$'
+Assert-Has 'N27 white space at the end of a branch name is shown' $r '(?m)^   origin/tail<U\+2028>\s*$'
+Invoke-HookTestGit $fx7.Launch @('checkout', '--quiet', '-b', ([char]0xFEFF + 'main'))
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7
+Assert-Has 'N27 a byte order mark at the start of the checked-out branch is shown' $r '(?m)^-- local: branch=<U\+FEFF>main dirty='
+Assert-Has 'N27 the counts git prints with a tab are unchanged' $r '(?m)^-- local: .* \(behind/ahead origin/main: \d+\t\d+\)\s*$'
+
+$bs7 = New-CoordOddNameCommit $fx7 'bs7' 'docs\sub' 'evil.md'
+$row7 = New-CoordBranch $fx7 'row' -Write @{ 'docs/r.md' = "r`n" }
+Invoke-HookTestGit $fx7.Launch @('checkout', '--quiet', 'main')
+Set-SnapLedger $led7 @("| T4 | $($fx7.Launch) | s1 | c1 | ro`"w | docs/** | | live |", "| T5 | $($fx7.Launch) | s1 | c1 | bs7 | docs/** | | live |")
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra "-Ledger `"$led7`""
+Assert-Coord 'N27 a ledger branch with a double quote is said to be unchecked' ($r.Last.Contains('T4 branch not checked') -and -not $r.Out.Contains($row7.Substring(0, 12))) $r.Out
+Assert-Has 'N27 a file name with a backslash is out of scope' $r '(?ms)\[T5\] bs7.*?files: 1 changed, 1 out of scope: docs\\sub/evil\.md'
+Set-SnapLedger $led7 @("| T6 | $($fx7.Launch) | s1 | c1 | ro`"w | docs/** | | MERGED |")
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra "-Ledger `"$led7`""
+Assert-Coord 'N27 a finished row with such a branch is no attention item' (-not $r.Last.Contains('T6')) $r.Last
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra '-Base "origin/ma\"in"'
+Assert-Coord 'N27 a -Base with a double quote is refused before any section' ($r.Code -eq 2 -and $r.Last.StartsWith('REPO-SNAPSHOT: NOT RUN - ') -and $r.Last.Contains('origin/ma"in') -and -not $r.Out.Contains('-- origin/')) "exit=$($r.Code) $($r.Out)"
+$fx9 = New-CoordFixture $root 'fx9'
+$dev9 = "dev$([char]0xA0)"
+Invoke-HookTestGit $fx9.Work @('push', '--quiet', 'origin', "refs/remotes/origin/main:refs/heads/$dev9", 'refs/remotes/origin/main:refs/heads/dev')
+Invoke-HookTestGit $fx9.Launch @('fetch', '--quiet', 'origin')
+Invoke-HookTestGit $fx9.Launch @('symbolic-ref', 'refs/remotes/origin/HEAD', "refs/remotes/origin/$dev9")
+Invoke-HookTestGit $fx9.Launch @('config', 'remote.origin.fetch', '+refs/heads/dev:refs/remotes/origin/dev')
+$new9 = New-CoordBranch $fx9 'later' -Write @{ 'docs/l.md' = "l`n" }
+Invoke-HookTestGit $fx9.Work @('push', '--quiet', 'origin', "${new9}:refs/heads/$dev9")
+$r = Invoke-Snap -Cwd $fx9.Launch -Rules $quiet -Extra '-Base origin/HEAD'
+Assert-Has 'N27 -Base origin/HEAD is up to date' $r ('(?m)^-- origin/HEAD\s*\r?\n' + $new9.Substring(0, 7))
+$fx8 = New-CoordFixture $root 'fx8'
+$tip8 = Get-CoordGitOut $fx8.Launch @('rev-parse', 'HEAD')
+Invoke-HookTestGit $fx8.Launch @('checkout', '--quiet', '-b', ([char]0xFEFF + 'x'))
+Invoke-HookTestGit $fx8.Launch @('branch', '--quiet', '-D', 'main')
+$r = Invoke-Snap -Cwd $fx8.Launch -Rules @((New-CoordRule '^pr list .*--state merged' (ConvertTo-J @([ordered]@{ number = 60; headRefName = 'x'; headRefOid = $tip8 }))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+Assert-Coord 'N27 the first local branch keeps the byte order mark at its start' (-not $r.Last.Contains('stale merged branch')) $r.Last
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""

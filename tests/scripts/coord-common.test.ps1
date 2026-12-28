@@ -297,15 +297,19 @@ $rlo = [string][char]0x202E
 $shownCases = @(
     @('plain text is unchanged', 'docs/a b.md', 0, 'docs/a b.md'),
     @('a non-ASCII letter is unchanged', ('gr' + [char]0x00FC + 'n'), 0, ('gr' + [char]0x00FC + 'n')),
-    @('a line feed, a return and a tab are spelled out', "a`nb`rc`td", 0, 'a<U+000A>b<U+000D>c<U+0009>d'),
+    @('a line feed and a return are spelled out, a tab stays', "a`nb`rc`td", 0, "a<U+000A>b<U+000D>c`td"),
     @('a line separator and a direction mark are spelled out', ('a' + $lsep + 'b' + $rlo + 'c'), 0, 'a<U+2028>b<U+202E>c'),
     @('a text over the limit is cut and says so', ('x' * 12), 10, (('x' * 10) + '...')),
     @('a text at the limit is not cut', ('x' * 10), 10, ('x' * 10)),
+    @('a soft hyphen is spelled out', ('a' + [char]0xAD + 'b'), 0, 'a<U+00AD>b'),
+    @('an invisible character above U+FFFF is spelled out', ('a' + [char]::ConvertFromUtf32(0xE0041) + 'b'), 0, 'a<U+E0041>b'),
+    @('an emoji is unchanged', [char]::ConvertFromUtf32(0x1F680), 0, [char]::ConvertFromUtf32(0x1F680)),
+    @('a cut never halves an emoji', ('xxx' + [char]::ConvertFromUtf32(0x1F680) + 'y'), 4, 'xxx...'),
     @('empty stays empty', '', 10, '')
 )
 foreach ($sc in $shownCases) {
     $got = try { Format-CoordShown $sc[1] $sc[2] } catch { "threw: $_" }
-    Assert-Coord "C3b $($sc[0])" ($got -ceq $sc[3]) $got
+    Assert-Coord "C3b $($sc[0])" ([string]::Equals($got, $sc[3], 'Ordinal')) $got
 }
 Write-Host "(C4, C5) changed files and conflict preview"
 $fx = New-CoordFixture $root 'c4'
@@ -330,6 +334,13 @@ foreach ($on in @(@('a carriage return', "a`rb"), @('a return and a line feed', 
 }
 $bad = Get-CoordChangedFiles $fx.Launch 'origin/main' 'no-such-ref'
 Assert-Coord 'C4 a bad ref is a failure, not an empty list' (-not $bad.Ok -and $bad.Error)
+# The first name git prints: Windows PowerShell 5.1 drops a byte order mark there. Compared ordinally, since -ceq
+# takes the two names for one.
+$bomDir = [string][char]0xFEFF + 'docs'
+$bomSha = New-CoordOddNameCommit $fx 'bom' $bomDir 'evil.md'
+Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
+$cfBom = Get-CoordChangedFiles $fx.Launch 'refs/remotes/origin/main' $bomSha
+Assert-Coord 'C4 a byte order mark at the start of the first name is kept' ($cfBom.Ok -and $cfBom.Files.Count -eq 1 -and [string]::Equals($cfBom.Files[0], "$bomDir/evil.md", 'Ordinal')) (Format-CoordShown ($cfBom.Files -join '|'))
 $a = New-CoordBranch $fx 'conf-a' -Write @{ 'src/app.txt' = "line1`nA`nline3`n" }
 $null = Merge-CoordIntoMain $fx $a
 $b = New-CoordBranch $fx 'conf-b' -Write @{ 'src/app.txt' = "line1`nB`nline3`n"; 'docs/b.md' = "b`n" } -From "$a~1"
@@ -341,6 +352,23 @@ $p = Get-CoordConflictPreview $fx.Launch 'origin/main' $c
 Assert-Coord 'C5 a clean branch is clean' ($p.State -eq 'clean')
 $p = Get-CoordConflictPreview $fx.Launch 'origin/main' 'no-such-ref'
 Assert-Coord 'C5 a bad ref is failed, not clean' ($p.State -eq 'failed')
+$upper = 'docs/' + 'B.md'
+$fromU = Get-CoordGitOut $fx.Work @('rev-parse', 'origin/main')
+$null = Merge-CoordIntoMain $fx (New-CoordBranch $fx 'ord-a' -Write @{ 'docs/a2.md' = "A`n"; $upper = "A`n" })
+$ord = New-CoordBranch $fx 'ord-b' -Write @{ 'docs/a2.md' = "B`n"; $upper = "B`n" } -From $fromU
+Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
+$p = Get-CoordConflictPreview $fx.Launch 'refs/remotes/origin/main' $ord
+Assert-Coord 'C5 conflicted paths are sorted as before' (($p.Files -join ',') -ceq 'docs/a2.md,docs/B.md') ($p.Files -join ',')
+$likeFile = 'docs/two' + [char]0x200D + '.md'
+# Not a hash literal: its keys compare by language rules too, and without case.
+function New-TwoFiles([string]$Text) { $h = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal); $h['docs/two.md'] = $Text; $h[$likeFile] = $Text; return $h }
+$null = Merge-CoordIntoMain $fx (New-CoordBranch $fx 'two' -Write (New-TwoFiles "1`n"))
+$from = Get-CoordGitOut $fx.Work @('rev-parse', 'HEAD')
+$null = Merge-CoordIntoMain $fx (New-CoordBranch $fx 'two-a' -Write (New-TwoFiles "A`n"))
+$two = New-CoordBranch $fx 'two-b' -Write (New-TwoFiles "B`n") -From $from
+Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
+$p = Get-CoordConflictPreview $fx.Launch 'refs/remotes/origin/main' $two
+Assert-Coord 'C5 two names that differ only by an invisible character are two conflicts' ($p.State -eq 'conflicts' -and $p.Files.Count -eq 2) "$($p.State) $(Format-CoordShown ($p.Files -join '|'))"
 
 Write-Host "(C6) ledger Repo cell -> repo"
 $repos = @('C:\src\alpha', 'C:\src\beta', 'D:\Other\beta', 'C:\src\tools')
