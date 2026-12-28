@@ -81,6 +81,8 @@
 #   V25  the steps the skill gives by hand: branch names quoted, the same rule
 #        for them as this script, the base fetched by its exact name; and the
 #        README names -DeleteBranch
+#   V26  a character that cannot be seen in a branch name is spelled out when
+#        printed; git gets the real name
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\merge-verify.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -764,6 +766,15 @@ Invoke-HookTestGit $c.Fx.Launch @('config', 'remote.origin.fetch', '+refs/heads/
 $r = Invoke-Verify $c (Get-MergedJson $c)
 Assert-Verify 'V24' $r 'OK' 0 @('merge', 'on origin/main', 'checkout ff')
 Assert-Coord 'V24 the launch checkout fast-forwarded to the merge commit (the base was fetched, not read from a stale origin/main)' ((Get-LaunchHead $c) -ceq $c.Merge) "head=$(Get-LaunchHead $c) merge=$($c.Merge)"
+
+Write-Host "(V26) a character that cannot be seen in a branch name is spelled out"
+$rlo = [string][char]0x202E
+$c = New-MergedCase 'v26' "fe${rlo}at"
+$r = Invoke-Verify $c (Get-MergedJson $c) -ListRules @((New-CoordRule '^pr list ' '[{"number":9}]'))
+Assert-Verify 'V26' $r 'OK' 0 @("still use 'fe<U+202E>at'")
+Assert-Coord 'V26 in every line' (-not $r.Out.Contains($rlo) -and $r.Out.Contains('head=fe<U+202E>at @')) $r.Out
+$r = Invoke-Verify $c (Get-MergedJson $c)
+Assert-Coord 'V26 git still gets the real name: the branch is deleted' ($r.Last.Contains('branch deleted') -and -not (Test-RemoteBranch $c)) $r.Out
 
 # V25: the commands the skill gives for the same steps by hand, and the README's sentence about this script.
 Write-Host "(V25) the steps by hand in the skill, and the README"

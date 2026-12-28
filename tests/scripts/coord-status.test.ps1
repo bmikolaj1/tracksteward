@@ -19,7 +19,8 @@
 #   T6   Owed checks: unticked listed ("(from ...)" tail dropped), ticked not, odd box shapes counted as unrecognised;
 #        indented or oddly spaced boxes count like column-0 ones; the ledger is read once (source pin)
 #   T7   Merge slots: an open slot is printed on its row by PR number; one no live row carries is BLOCKED;
-#        MERGED, VOIDED and `slot free` are closed
+#        MERGED, VOIDED and `slot free` are closed, when the line says it of its own slot (T7h);
+#        a slot that names a repo goes to the row of that repo only (T7d to T7g, T7i); a section of one line (T7j)
 #   T8   Queue: gates read OPEN/CLOSED/? by the rules (time, local time, person, PR without -Verify, after Q<n>,
 #        unknown text); a `Q<n> outcome:` closes the item; counts on the STATUS line
 #   T9   -Verify: a live row with a PR prints the gh state; a failing gh prints `unknown (...)`, never a state; a
@@ -301,6 +302,31 @@ $run = Get-GroupBlock $r 'RUNNING'; $blk = Get-GroupBlock $r 'BLOCKED'
 Assert-Coord 'T7a the open slot of #81 is printed on row a; row b (#82, no slot) has none' ((($run -join "`n") -match '(?m)^  a .*#81  slot open \(L\d+\)') -and (($run -join "`n") -notmatch '(?m)^  b .*slot open')) ($run -join "`n")
 Assert-Coord 'T7b the open slot of #83, with no live row, is BLOCKED "slot open, no live row"' ($blk[0] -eq 'BLOCKED (1)' -and ($blk -join "`n") -match 'slot open, no live row \(#83\)') ($blk -join "`n")
 Assert-Coord 'T7c MERGED, VOIDED and "slot free" slots (#80, #84, #85) are not printed' ($r.Out -notmatch '#80|#84|#85') $r.Out
+# the same pull request number in two repos
+$two = @((Get-Row 'here' 'PR-OPEN 11:00' '#81' -Repo 'C:\work\alpha'), (Get-Row 'there' 'PR-OPEN 11:00' '#81' -Repo 'C:\work\harbour\'))
+$r = Invoke-Board (New-Ledger -Rows $two -Slots @('1. 10:00 #81 harbour (there) @abc, READY; go asked in the alpha window'))
+$run = (Get-GroupBlock $r 'RUNNING') -join "`n"
+Assert-Coord 'T7d a slot that names a repo is printed on the row of that repo only' ($run -match '(?m)^  there .*slot open' -and $run -notmatch '(?m)^  here .*slot open' -and $r.Last -match ', 0 blocked,') $r.Out
+$r = Invoke-Board (New-Ledger -Rows @($two[0], ($two[1] -replace 'PR-OPEN 11:00', 'MERGED 11:00')) -Slots @('1. 10:00 #81 harbour (there) @abc, READY; go asked'))
+Assert-Coord 'T7e an open slot of another repo is BLOCKED, not hidden on a live row with the same number' ($r.Out -notmatch '(?m)^  here .*slot open' -and ((Get-GroupBlock $r 'BLOCKED') -join "`n") -match 'slot open, no live row \(#81\)') $r.Out
+$l = New-Ledger -Rows @($two[0]) -Slots @('1. #81 harbour @abc, READY')
+$bt = [IO.File]::ReadAllText($l.Path) -replace '(?m)^x\r?$', "| Verified at | repo |`n|---|---|`n| 10:00 | C:\work\harbour (main checkout) |"
+[IO.File]::WriteAllText($l.Path, $bt, (New-Object System.Text.UTF8Encoding($false)))
+$r = Invoke-Board $l
+Assert-Coord 'T7e a repo that only the Baseline names is known too' ($bt.Contains('| C:\work\harbour (main') -and $r.Out -notmatch '(?m)^  here .*slot open' -and $r.Last -match ', 1 blocked,') $r.Out
+$r = Invoke-Board (New-Ledger -Rows $two -Slots @('1. #81 @a1b2c3d - granted 10:00'))
+Assert-Coord 'T7f a slot that names no repo goes by its number' (@((Get-GroupBlock $r 'RUNNING') | Where-Object { $_ -match 'slot open' }).Count -eq 2 -and $r.Last -match ', 0 blocked,') $r.Out
+$r = Invoke-Board (New-Ledger -Rows @($two[0]) -Slots @('1. 10:00 #81 alpha @a1, READY', '2. 10:30 #81 alpha @a2, READY'))
+Assert-Coord 'T7g two open slots of one pull request are both on its row' ($r.Out -match '(?m)^  here .*slot open \(L\d+\)  slot open \(L\d+\)') $r.Out
+$r = Invoke-Board (New-Ledger -Rows @($two[0]) -Slots @('1. #81 alpha @a1; NOT MERGED yet', '2. #82 alpha @a2; waits until #81 is MERGED', '3. #83 alpha @a3; MERGED 10:55 as abc1234'))
+Assert-Coord 'T7h a slot that is NOT MERGED yet, or waits for another merge, stays open; a merged one is over' ($r.Out -match '(?m)^  here .*slot open' -and $r.Out -match 'slot open, no live row \(#82\)' -and $r.Out -notmatch '#83') $r.Out
+$r = Invoke-Board (New-Ledger -Rows $two -Slots @('1. #81 @a1b2c3d - granted 10:00 after harbour #80 landed', '2. #81 harbour.web @a1b2c3d - granted 10:00'))
+Assert-Coord 'T7i a repo named in passing, or as a part of a longer name, does not decide the row' (([regex]::Matches($r.Out, '(?m)^  (?:here|there) .*slot open \(L\d+\)  slot open \(L\d+\)').Count -eq 2) -and $r.Last -match ', 0 blocked,') $r.Out
+$l = New-Ledger -Rows @($two[0])
+[IO.File]::WriteAllText($l.Path, "# L`n`n## Baseline`n`n## Tracks`n`n| Track | Repo | Session | Model | Cwd | Branch | Scope | PR | Status |`n|---|---|---|---|---|---|---|---|---|`n$($two[0])`n`n## Merge slots`n1. #81 @a1b2c3d - granted 10:00`n## Owed checks`n`n## Findings`n", (New-Object System.Text.UTF8Encoding($false)))
+$r = Invoke-Board $l
+Assert-Coord 'T7j a section of one line is read, and an empty Baseline prints no error' ($r.Out -match '(?m)^  here .*slot open' -and -not ([string]$r.Err).Trim() -and $r.Out -notmatch 'null-valued') "$($r.Out)`nerr: $($r.Err)"
+
 
 # ---- T8 queue
 $q = @(

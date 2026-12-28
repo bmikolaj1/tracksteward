@@ -122,6 +122,9 @@ param(
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'coord-common.ps1')
 Initialize-CoordConsole
+
+# Every line goes out through here, so a character in a name that cannot be seen is spelled out.
+function Write-Line([string]$Text) { Write-Output (Format-CoordShown $Text) }
 # `git status` refreshes a worktree's index unless told not to; the scan must not write there.
 $env:GIT_OPTIONAL_LOCKS = '0'
 
@@ -129,7 +132,7 @@ $env:GIT_OPTIONAL_LOCKS = '0'
 # were tested on Windows PowerShell 5.1 only (8.3 short names were not tested): off Windows it refuses (PowerShell 7 on
 # Windows is not gated and not verified). The scan alone runs elsewhere, not verified there.
 if ($Apply -and -not (Test-CoordWindows)) {
-    Write-Output "PRUNE-SCAN: 0 SAFE, 0 KEEP; applied 0, failed 0; COULD NOT CHECK: every repo (-Apply is not verified off Windows; nothing was changed)"
+    Write-Line "PRUNE-SCAN: 0 SAFE, 0 KEEP; applied 0, failed 0; COULD NOT CHECK: every repo (-Apply is not verified off Windows; nothing was changed)"
     exit 2
 }
 
@@ -310,9 +313,9 @@ if (-not $ledgerError) {
         foreach ($row in @($rd.Rows)) { $row | Add-Member -NotePropertyName Age -NotePropertyValue ([int]$ledgerAge[$lp]) -Force; $ledgerRows.Add($row) }
     }
 }
-if ($ledgerError) { Write-Output "ledger: could not be read ($ledgerError)" }
-elseif ($ledgerPaths.Count) { Write-Output "ledger: $($ledgerPaths -join ', ') ($($ledgerRows.Count) track row(s))" }
-else { Write-Output "ledger: none ($ledgerWhy); only -SessionCwds protect live work" }
+if ($ledgerError) { Write-Line "ledger: could not be read ($ledgerError)" }
+elseif ($ledgerPaths.Count) { Write-Line "ledger: $($ledgerPaths -join ', ') ($($ledgerRows.Count) track row(s))" }
+else { Write-Line "ledger: none ($ledgerWhy); only -SessionCwds protect live work" }
 # A row is live when its Status is not MERGED/DONE, unless a NEWER ledger (lower Age) has a row with the
 # same Track and Repo (trimmed, any case) whose Status IS MERGED/DONE: the carry rule says the newer row
 # speaks for the track, and it says the track ended. A newer row that is live drops nothing: the older
@@ -359,8 +362,8 @@ $script:applied = 0
 $script:failed = 0
 
 function Write-Item([string]$Line, $V) {
-    if ($V.Safe) { $script:safeN++; Write-Output "${Line}: SAFE ($($V.Why))" }
-    else { $script:keepN++; Write-Output "${Line}: KEEP $($V.Why)" }
+    if ($V.Safe) { $script:safeN++; Write-Line "${Line}: SAFE ($($V.Why))" }
+    else { $script:keepN++; Write-Line "${Line}: KEEP $($V.Why)" }
 }
 function New-Verdict([bool]$Safe, [string]$Why) { return [pscustomobject]@{ Safe = $Safe; Why = $Why } }
 
@@ -382,7 +385,7 @@ foreach ($repo in $Repos) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { $couldNot.Add("$main (gh not installed)"); continue }
     $f = Invoke-CoordGit $main @('fetch', '--quiet', '--prune', 'origin')
     if ($f.Code -ne 0) { $couldNot.Add("$main (git fetch failed, exit $($f.Code))"); continue }
-    Write-Output "== $main"
+    Write-Line "== $main"
 
     $defaultBranch = ''
     $sym = Invoke-CoordGit $main @('ls-remote', '--symref', 'origin', 'HEAD')
@@ -695,64 +698,64 @@ foreach ($repo in $Repos) {
     foreach ($w in $wts) {
         if (-not $w.V.Safe) { continue }
         $k = Get-ContentKeep $w.Path
-        if ($k) { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Output "APPLY worktree $($w.Path): FAILED (changed since the scan: $k; untouched)"; continue }
+        if ($k) { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Line "APPLY worktree $($w.Path): FAILED (changed since the scan: $k; untouched)"; continue }
         # The branch and HEAD it was judged on, read again after the content (the later the check, the
         # narrower the window left before the remove).
         $dr = Get-WorktreeDrift $w
-        if ($dr) { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Output "APPLY worktree $($w.Path): FAILED (changed since the scan: $dr; untouched)"; continue }
+        if ($dr) { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Line "APPLY worktree $($w.Path): FAILED (changed since the scan: $dr; untouched)"; continue }
         $rm = Invoke-CoordGit $main @('worktree', 'remove', $w.Path)
         $left = if ($rm.Code -ne 0) { Get-RemoveRemnant $w.Path } else { $null }
-        if ($rm.Code -eq 0 -and -not (Test-Path -LiteralPath $w.Path)) { $script:applied++; Write-Output "APPLY worktree $($w.Path): removed" }
+        if ($rm.Code -eq 0 -and -not (Test-Path -LiteralPath $w.Path)) { $script:applied++; Write-Line "APPLY worktree $($w.Path): removed" }
         elseif ($left) {
             $script:applied++
             $note = if ($left -eq 'empty') { 'empty folder left, probably in use' } else { 'folder gone' }
-            Write-Output "APPLY worktree $($w.Path): removed (git exit $($rm.Code); $note)"
+            Write-Line "APPLY worktree $($w.Path): removed (git exit $($rm.Code); $note)"
         }
-        else { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Output "APPLY worktree $($w.Path): FAILED (git worktree remove exit $($rm.Code))" }
+        else { $localStays[$w.Branch] = 'its worktree was not removed'; $script:failed++; Write-Line "APPLY worktree $($w.Path): FAILED (git worktree remove exit $($rm.Code))" }
     }
     foreach ($l in $locals) {
         if (-not $l.V.Safe) { continue }
-        if ($localStays.ContainsKey($l.Name)) { $script:failed++; Write-Output "APPLY branch $($l.Name): FAILED (skipped: $($localStays[$l.Name]))"; continue }
+        if ($localStays.ContainsKey($l.Name)) { $script:failed++; Write-Line "APPLY branch $($l.Name): FAILED (skipped: $($localStays[$l.Name]))"; continue }
         # `update-ref -d` does not look at worktrees: one added on it since the scan would lose
         # its branch. Read the list again (rebase holders are not re-read).
         $wlNow = Invoke-CoordGit $main @('worktree', 'list', '--porcelain')
         $onIt = @($wlNow.Out | Where-Object { $_ -match '^branch refs/heads/(.+)$' -and [string]::Equals($Matches[1], $l.Name, [System.StringComparison]::OrdinalIgnoreCase) })
         if ($wlNow.Code -ne 0 -or $onIt.Count) {
             $localStays[$l.Name] = if ($wlNow.Code -ne 0) { 'the worktree list could not be read again' } else { 'a worktree is on it now' }
-            $script:failed++; Write-Output "APPLY branch $($l.Name): FAILED (skipped: $($localStays[$l.Name]))"; continue
+            $script:failed++; Write-Line "APPLY branch $($l.Name): FAILED (skipped: $($localStays[$l.Name]))"; continue
         }
         $del = Invoke-CoordGit $main @('update-ref', '--no-deref', '-d', "refs/heads/$($l.Name)", $l.Tip)
         $still = Invoke-CoordGit $main @('rev-parse', '--verify', '--quiet', "refs/heads/$($l.Name)")
-        if ($del.Code -eq 0 -and $still.Code -ne 0) { $script:applied++; Write-Output "APPLY branch $($l.Name): deleted" }
-        else { $localStays[$l.Name] = 'its delete failed'; $script:failed++; Write-Output "APPLY branch $($l.Name): FAILED (update-ref exit $($del.Code))" }
+        if ($del.Code -eq 0 -and $still.Code -ne 0) { $script:applied++; Write-Line "APPLY branch $($l.Name): deleted" }
+        else { $localStays[$l.Name] = 'its delete failed'; $script:failed++; Write-Line "APPLY branch $($l.Name): FAILED (update-ref exit $($del.Code))" }
     }
     foreach ($rb in $remotes) {
         if (-not $rb.V.Safe) { continue }
         $stuck = @($rb.Tracking | Where-Object { $localStays.ContainsKey($_) })
-        if ($stuck.Count) { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (skipped: the local $($stuck[0]) stays: $($localStays[$stuck[0]]))"; continue }
+        if ($stuck.Count) { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (skipped: the local $($stuck[0]) stays: $($localStays[$stuck[0]]))"; continue }
         # Read the local branches and worktrees again right before: a worktree that took a
         # local of this name or tracking it since the scan (a KEEP local too, or one created
         # since) keeps it on origin. Rebase holders are not re-read.
         $feNow = Invoke-CoordGit $main @('for-each-ref', '--format=%(upstream)%09%(refname:lstrip=2)', 'refs/heads')
         $wlNow = Invoke-CoordGit $main @('worktree', 'list', '--porcelain')
-        if ($feNow.Code -ne 0 -or $wlNow.Code -ne 0) { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (skipped: the local branches or worktrees could not be read again)"; continue }
+        if ($feNow.Code -ne 0 -or $wlNow.Code -ne 0) { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (skipped: the local branches or worktrees could not be read again)"; continue }
         $tracksNow = @($feNow.Out | Where-Object { $_ } | ForEach-Object { $pp = $_.Split("`t"); if ($pp[1] -eq $rb.Name -or $pp[0] -eq "refs/remotes/origin/$($rb.Name)") { $pp[1] } })
         $heldNow = @($wlNow.Out | Where-Object { $_ -match '^branch refs/heads/(.+)$' } | ForEach-Object { $_.Substring(18) } | Where-Object { $tracksNow -contains $_ })
-        if ($heldNow.Count) { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (skipped: a worktree is on the local $($heldNow[0]) now)"; continue }
+        if ($heldNow.Count) { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (skipped: a worktree is on the local $($heldNow[0]) now)"; continue }
         $push = Invoke-CoordGit $main @('push', '--quiet', "--force-with-lease=refs/heads/$($rb.Name):$($rb.Tip)", 'origin', ":refs/heads/$($rb.Name)")
         $ls = Invoke-CoordGit $main @('ls-remote', 'origin', "refs/heads/$($rb.Name)")
         $gone = ($ls.Code -eq 0 -and -not @($ls.Out | Where-Object { ($_ -split "`t")[-1] -ceq "refs/heads/$($rb.Name)" }).Count)
-        if ($push.Code -eq 0 -and $gone) { $script:applied++; Write-Output "APPLY remote origin/$($rb.Name): deleted" }
-        elseif ($ls.Code -ne 0) { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (push exit $($push.Code), re-read failed)" }
-        elseif (-not $gone) { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (push exit $($push.Code), still on origin)" }
-        else { $script:failed++; Write-Output "APPLY remote origin/$($rb.Name): FAILED (gone on re-read, but the push exited $($push.Code))" }
+        if ($push.Code -eq 0 -and $gone) { $script:applied++; Write-Line "APPLY remote origin/$($rb.Name): deleted" }
+        elseif ($ls.Code -ne 0) { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (push exit $($push.Code), re-read failed)" }
+        elseif (-not $gone) { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (push exit $($push.Code), still on origin)" }
+        else { $script:failed++; Write-Line "APPLY remote origin/$($rb.Name): FAILED (gone on re-read, but the push exited $($push.Code))" }
     }
 }
 
 $last = "PRUNE-SCAN: $script:safeN SAFE, $script:keepN KEEP"
 if ($Apply) { $last += "; applied $script:applied, failed $script:failed" }
 if ($couldNot.Count) { $last += "; COULD NOT CHECK: $($couldNot -join ', ')" }
-Write-Output $last
+Write-Line $last
 if ($couldNot.Count) { exit 2 }
 if ($script:failed) { exit 1 }
 exit 0

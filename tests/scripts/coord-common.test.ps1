@@ -321,6 +321,13 @@ $odd = New-CoordBranch $fx 'odd' -Write @{ $oddName = "q`n" }
 Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
 $cfOdd = Get-CoordChangedFiles $fx.Launch 'refs/remotes/origin/main' $odd
 Assert-Coord 'C4 a non-ASCII path comes back as itself, not C-quoted' (($cfOdd.Files -join ',') -ceq $oddName) ($cfOdd.Files -join ',')
+# Names Windows cannot hold, but a commit can: read as they are, not split or changed.
+foreach ($on in @(@('a carriage return', "a`rb"), @('a return and a line feed', "a`r`nb"), @('a quote, a backslash, a tab and an escape', ("q`"b\c`td" + [char]27 + 'e')), @('only a letter', 'plain'))) {
+    $oddSha = New-CoordOddNameCommit $fx 'oddname' 'zz' $on[1]
+    Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
+    $cfName = Get-CoordChangedFiles $fx.Launch 'refs/remotes/origin/main' $oddSha
+    Assert-Coord "C4 a name with $($on[0]) comes back as itself" ($cfName.Ok -and $cfName.Files.Count -eq 1 -and $cfName.Files[0] -ceq "zz/$($on[1])") (Format-CoordShown ($cfName.Files -join '|'))
+}
 $bad = Get-CoordChangedFiles $fx.Launch 'origin/main' 'no-such-ref'
 Assert-Coord 'C4 a bad ref is a failure, not an empty list' (-not $bad.Ok -and $bad.Error)
 $a = New-CoordBranch $fx 'conf-a' -Write @{ 'src/app.txt' = "line1`nA`nline3`n" }
@@ -1517,6 +1524,23 @@ $x = Invoke-GitFloorWithStub $stubNew
 Assert-Coord 'C25 the git on PATH answers 2.45.1.windows.1: ok' ($x.Ok -and $x.Version -ceq '2.45.1') "ok=$($x.Ok) version=$($x.Version) error=$($x.Error)"
 $x = Invoke-GitFloorWithStub $stubJunk
 Assert-Coord 'C25 the git on PATH answers text that is no version: refused as unreadable' (-not $x.Ok -and $x.Error.Contains('could not be read')) "ok=$($x.Ok) error=$($x.Error)"
+
+Write-Host "(C26) Test-CoordSlotClosed"
+$c26 = [ordered]@{   # 1 = the slot is over
+    '#20 NOT MERGED yet' = 0; '#21 waits until #64 is MERGED' = 0; '#22 SLOT sent; MERGED as abc' = 1; '#23 after #64 MERGED 10:00; go asked' = 0; 'MERGED 13:11: alpha #24 (T1) @a1 as b2; next #25' = 1
+    '#26, #64 MERGED, go asked' = 0; '#27 slot free once #64 lands' = 0; '10:50 #28 alpha; merged by hand; MERGED 10:55 as x' = 1; '#29 at a1b2c3d, T3' = 0; '#30, VOIDED (main moved)' = 1; '#31; not VOIDED' = 0; '(VOIDED 08:14: main moved) #32' = 1; '#33 alpha @a1; go asked. MERGED as c3' = 1
+    'SLOT #26 @abc MERGED 10:00' = 1; '#26 alpha MERGED 10:00 as x' = 1; 'PR #26 MERGED 10:00' = 1; '#26 @abc, T3 -> MERGED 16:53' = 1; 'lagoon #19 T8 @a1b2 (SLOT sent 09:09) MERGED 09:33 as f30aa25' = 1
+    '#70 alpha, base #64 (MERGED 09:00), go asked' = 0; '#70 READY; MERGED #64 first, then go' = 0; '#70, MERGED? not yet' = 0; '#70 slot free as soon as #64 lands' = 0; '#70, slot free only after #64' = 0; '#70 waits for #64 (T1) MERGED, then go' = 0; '#70 to be MERGED by hand' = 0; '#70 (after #63) MERGED 10:00' = 1; '#9 MERGED 10:00' = 1; '#10 VOIDED' = 1; '#11, slot free' = 1; "#12 isn't MERGED 10:00" = 0; '#13 UNMERGED' = 0; 'free' = 0; '#26 at a1b2c3d, T3' = 0; '#90 alpha (x) @a2 (was @a1, VOIDED: main moved), READY; go asked' = 0; '#90 alpha @a1, VOIDED 11:02 (main moved); 11:10 re-slotted @a2, READY; go asked' = 0
+    '#90 alpha @a1, after harbour #64 (MERGED 10:02); go asked' = 0; '#90 @a1; harbour #64: MERGED 10:02; go asked' = 0; '#90 @a1; MERGED once the go is there' = 0; '#90 @a1; slot free at 14:00 when T5 is done' = 0; '#90 @a1. MERGED state unknown' = 0
+    '#90 @a1 -> MERGED 10:55' = 1; '#90 [MERGED 10:55 as x]' = 1; '#90 now MERGED 10:55' = 1; '#90 status: MERGED' = 1; 'alpha #90 MERGED 10:55' = 1; '#90 SLOT-CHECK READY; go asked; VOIDED (main moved)' = 1
+    '#90 @a1; until #64 (MERGED 10:02, checks green); go asked' = 0; '#90 @a1; until #64, MERGED 10:02, then go' = 0; '#90 @a1; until #64 (T1), 10:02 MERGED, then go' = 0; '#90 @a1; MERGED after approval' = 0
+    '#90 alpha @a1, VOIDED 11:02 (main moved); SLOT #90 @a2 11:10' = 0; '#90 @a1, VOIDED 11:02; re-slotted @a2' = 0; '#90 @a1, VOIDED (SLOT-CHECK WAIT behind)' = 1
+    '#90 @a1 - granted 10:00; VOIDED (main moved); @b2 - granted 11:20' = 0; '#90 @a1 - granted 10:00, VOIDED (main moved), granted again 11:20 @b2' = 0; '#90 @a1 - granted 10:00; VOIDED 11:02 (T3 pushed)' = 1
+    '#90 @a1 - granted 10:00; MERGED 10:55 as abc1234' = 1; '#90 @a1 - granted 10:00, slot free' = 1; '#90 @a1 - granted 10:00 after #64 landed, slot free.' = 1; '#90 @a1 - granted 10:00' = 0
+    '#90 @a1; MERGED 10:02 after the go' = 1; '#90 @a1; go asked, MERGED as abc1234' = 1; '#90, MERGED as abc1234' = 1
+}
+$c26bad = @(foreach ($k in $c26.Keys) { $n = if ($k -match '#(\d+)') { [int]$Matches[1] } else { 0 }; if ([int](Test-CoordSlotClosed $k $n) -ne $c26[$k]) { "want $($c26[$k]): $k" } })
+Assert-Coord "C26 Test-CoordSlotClosed on $($c26.Count) lines: over only when the line says it of its own slot" ($c26.Count -ge 63 -and -not $c26bad.Count) ($c26bad -join "`n")
 
 Write-Host "(C21-pre) what the real-index snapshot and leak rule cover"
 # The snapshot and leak functions themselves, pointed at a scratch folder through the fixture's

@@ -34,8 +34,19 @@
   a narrowed fetch refspec is not compared with an old `origin/main`. Every line `slot-check.ps1` and
   `repo-snapshot.ps1` print stays one line whatever a name in it holds (a line feed shows as `<U+000A>`), and the
   snapshot prints a PR title in quotes, cut at 100 characters.
+- **A merge slot is closed on the status board only when its line says so of its own slot.** `MERGED`, `VOIDED` or
+  `slot free` anywhere in the line closed it, so "NOT MERGED yet" hid an open slot. A slot line that names a repo right
+  before or after the number goes to the row of that repo, not to every row with the same pull request number. A ledger
+  section of one line and no blank line is read too.
+- **`repo-snapshot.ps1` names failed CI on `main` in its last line**, for each workflow among the last 50 runs, and CI
+  it could not read. It fetches the base by its full name, so a clone with a narrowed fetch refspec is not compared with
+  an old one.
+- `merge-verify.ps1` and `prune-scan.ps1` spell out a character that cannot be seen in a name (`<U+202E>`), as
+  `slot-check.ps1` does, and a carriage return in a file name is no longer read as a line feed.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **Known limits.**
+  - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
+    READY)" leaves it open. `skills/coordinate/SKILL.md` has the forms that are read right.
   - `gh pr view` lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
     `repo-snapshot.ps1` count the cancelled one as failing, so `slot-check.ps1` says HOLD. `gh pr checks <n>` shows
     only the newest run; a check it lists as skipping did not run.

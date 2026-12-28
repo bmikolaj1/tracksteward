@@ -65,6 +65,7 @@
 #       F38 a listed ledger in a folder this user is denied is COULD NOT CHECK (exit 2, icacls deny); one that
 #       does not exist is still skipped; the ledger index itself denied (Q61, icacls deny on the file and
 #       its folder) is COULD NOT CHECK too, not "no index"
+#       F40 a character that cannot be seen in a branch name is spelled out when printed; git gets the real name
 #   NOT covered: -Apply refused off Windows (exit 2); an 8.3 short-name path; a FILE change caught by the
 #       content re-read right before `git worktree remove` (not staged: the F37 shim changes branch, HEAD
 #       or lock only); rebase-apply/head-name and
@@ -753,6 +754,24 @@ Assert-Has 'F39 a branch merged into a base that reached main is SAFE although t
 Assert-Has 'F39 and its origin branch' $r ((Rb 'stk') + 'SAFE')
 Assert-Coord 'F39 the scan refreshed origin/main by name' ((Get-CoordGitOut $fx6.Launch @('rev-parse', 'refs/remotes/origin/main')) -ceq (Get-CoordRemoteRef $fx6 'refs/heads/main')) ''
 Assert-Coord 'F39 exits 0' ($r.Code -eq 0) "exit=$($r.Code)`n$($r.Out)"
+
+# F40: a character that cannot be seen in a branch name is spelled out when printed; git gets the real name.
+Write-Host "(F40) an invisible character in a branch name"
+$fx9 = New-CoordFixture $root 'fx9'
+$rlo = [string][char]0x202E
+$oddB = "od${rlo}d"
+$oddTip = New-CoordBranch $fx9 $oddB -Write @{ 'docs/odd.md' = "o`n" }
+$null = Merge-CoordIntoMain $fx9 $oddTip
+Invoke-HookTestGit $fx9.Launch @('fetch', '--quiet', 'origin')
+Invoke-HookTestGit $fx9.Launch @('branch', '--quiet', $oddB, "origin/$oddB")
+$rules9 = @((New-CoordRule '--state merged .*--head od|--head od.*--state merged' (ConvertTo-J @([ordered]@{ number = 93; headRefOid = $oddTip; isCrossRepository = $false; baseRefName = 'main' }))), (New-CoordRule '.' '[]'))
+$r = Invoke-Prune -Repos $fx9.Launch -Rules $rules9 -Extra '-Apply'
+Assert-Has 'F40 the scan line spells it out' $r '(?m)^branch od<U\+202E>d @[0-9a-f]{12}: SAFE'
+Assert-Has 'F40 and the line about the delete' $r '(?m)^APPLY branch od<U\+202E>d: deleted'
+Assert-Coord 'F40 no line holds the character itself' (-not $r.Out.Contains($rlo)) $r.Out
+Assert-Coord 'F40 git got the real name: the origin branch is gone' (-not (Get-CoordRemoteRef $fx9 "refs/heads/$oddB")) $r.Out
+$srcPrint = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $coordScriptsDir 'prune-scan.ps1')), '\bWrite-Output\b')).Count
+Assert-Coord 'F40 the script prints through one function only' ($srcPrint -eq 1) "Write-Output found $srcPrint time(s)"
 
 # F38: a listed ledger that cannot be seen because access to it is denied is COULD NOT CHECK, not "no ledger".
 Write-Host "(F38) an access-denied ledger"
