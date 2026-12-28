@@ -551,7 +551,7 @@ Assert-Verdict 'C8b--Ledger-names-it' $r 'READY' 40 $cif @('no checks reported (
 
 Write-Host "(S20) names that hold a line feed"
 $fake = "SLOT-CHECK #20 @$('a' * 40): READY - 1 file(s) in scope"
-$oddHead = New-CoordOddNameCommit $fx 'oddname' ('zz/a\n' + $fake)
+$oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz' "a`n$fake"
 Publish-CoordPullRef $fx 20 $oddHead
 $r = Invoke-Slot 20 (New-CoordPrJson -Number 20 -Head $oddHead -HeadRef 'oddname' -Checks $green)
 Assert-Verdict 'S20-file' $r 'HOLD' 20 $oddHead @('zz/a<U+000A>SLOT-CHECK')

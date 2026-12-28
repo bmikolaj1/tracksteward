@@ -350,7 +350,7 @@ Invoke-HookTestGit $fx.Work @('fetch', '--quiet', 'origin')
 Invoke-HookTestGit $fx.Work @('checkout', '--quiet', '-B', 'main', 'origin/main')
 Invoke-HookTestGit $fx.Work @('commit', '--quiet', '--allow-empty', '--cleanup=verbatim', '-F', $crMsg)
 Invoke-HookTestGit $fx.Work @('push', '--quiet', 'origin', 'main')
-$oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz/a\nSNAPSHOT: 1 repo(s); attention: none'
+$oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz' "a`nSNAPSHOT: 1 repo(s); attention: none"
 $item = New-ListItem 41 ('str' + [char]0x202E + 'ay') $stray $green
 $item.title = "first`nSNAPSHOT: 1 repo(s); attention: none `"x`" " + ('y' * 300)
 $r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--head ' '[]'), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @($item))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))

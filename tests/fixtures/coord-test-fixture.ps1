@@ -112,20 +112,34 @@ function New-CoordStatusContext([string]$Context, [string]$State = 'SUCCESS') {
     return [ordered]@{ __typename = 'StatusContext'; context = $Context; state = $State }
 }
 
-# A commit on top of origin/main that adds one file whose name may hold
-# characters Windows cannot write to disk (a line feed): built by
-# git fast-import, so no working tree is involved. Returns its sha.
+# A commit on top of origin/main that adds one file, $Dir/$Name, whose name may
+# hold characters Windows cannot write to disk (a line feed); $Dir must not be
+# at the top of origin/main yet, and the names there are plain. The trees are
+# built by git mktree, so no working tree is involved; git fast-import refuses
+# such a name in newer versions of Git for Windows. Returns its sha.
 function New-CoordOddNameCommit {
-    param($Fx, [string]$Branch, [string]$QuotedPath)
+    param($Fx, [string]$Branch, [string]$Dir, [string]$Name)
     Invoke-HookTestGit $Fx.Work @('fetch', '--quiet', 'origin')
     $from = Get-CoordGitOut $Fx.Work @('rev-parse', 'origin/main')
-    $feed = "blob`nmark :1`ndata 1`nx`ncommit refs/heads/$Branch`ncommitter t <test@example.com> 1700000000 +0000`ndata 1`nm`nfrom $from`nM 100644 :1 `"$QuotedPath`"`n"
-    $file = Join-Path $Fx.Base "$Branch.fi"
-    [System.IO.File]::WriteAllText($file, $feed, $coordUtf8)
-    & cmd.exe /d /c "git -C `"$($Fx.Work)`" fast-import --quiet --force < `"$file`"" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "fixture fast-import failed (exit $LASTEXITCODE)" }
-    Invoke-HookTestGit $Fx.Work @('push', '--quiet', '--force', 'origin', "refs/heads/${Branch}:refs/heads/$Branch")
-    return (Get-CoordGitOut $Fx.Work @('rev-parse', "refs/heads/$Branch"))
+    $file = Join-Path $Fx.Base "$Branch.txt"
+    [System.IO.File]::WriteAllText($file, 'x', $coordUtf8)
+    $blob = Get-CoordGitOut $Fx.Work @('hash-object', '-w', '--no-filters', $file)
+    $sub = New-CoordTree $Fx $Branch @("100644 blob $blob`t$Name")
+    $top = @((Get-CoordGitOut $Fx.Work @('ls-tree', $from)) -split "`n")
+    $tree = New-CoordTree $Fx $Branch ($top + "040000 tree $sub`t$Dir")
+    $sha = Get-CoordGitOut $Fx.Work @('commit-tree', $tree, '-p', $from, '-m', 'odd name')
+    Invoke-HookTestGit $Fx.Work @('push', '--quiet', '--force', 'origin', "${sha}:refs/heads/$Branch")
+    return $sha
+}
+
+# Writes one tree object from `git ls-tree` style entries; returns its sha.
+function New-CoordTree {
+    param($Fx, [string]$Branch, [string[]]$Entries)
+    $file = Join-Path $Fx.Base "$Branch.tree"
+    [System.IO.File]::WriteAllText($file, (($Entries -join "`0") + "`0"), $coordUtf8)
+    $sha = & cmd.exe /d /c "git -C `"$($Fx.Work)`" mktree -z < `"$file`""
+    if ($LASTEXITCODE -ne 0) { throw "fixture mktree failed (exit $LASTEXITCODE)" }
+    return ([string]$sha).Trim()
 }
 
 function New-CoordPrJson {
