@@ -35,8 +35,8 @@
   `repo-snapshot.ps1` print stays one line whatever a name in it holds (a line feed shows as `<U+000A>`), and the
   snapshot prints a PR title in quotes, cut at 100 characters.
 - **A cancelled run that a newer run of the same check replaced** no longer counts as a failing check in
-  `slot-check.ps1` and `repo-snapshot.ps1`, when the newer run was not itself skipped and `gh pr checks` no longer
-  lists the old one. A run that failed still counts.
+  `slot-check.ps1` and `repo-snapshot.ps1`, when `gh pr checks` no longer lists it and every run of that
+  check it does list is newer and was not skipped, neutral or cancelled. A run that failed still counts.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **Known limits.**
   - A stray parenthesis, closing or opening, is missed when the same exclusion also holds a matched pair:

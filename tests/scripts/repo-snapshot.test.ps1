@@ -48,6 +48,8 @@
 #       in attention
 #   N24 a title, a file, branch or commit name stays on one line; the title is
 #       in quotes, holds none itself, and is cut
+#   N25 a cancelled run that a newer one replaced is not counted; one that
+#       `gh pr checks` still lists is, and is named in attention
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\repo-snapshot.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -359,7 +361,18 @@ Assert-Has 'N24 the title is quoted, on one line, cut, and keeps the mark after 
 Assert-Has 'N24 a commit subject is on one line' $r '(?m)^[0-9a-f]+ subject<U\+000A>SNAPSHOT: '
 Assert-Has 'N24 the file name is on one line' $r '(?m)^\s+files: 1 changed, 1 out of scope: zz/a<U\+000A>SNAPSHOT: '
 
-Write-Host "(F5) git below 2.38 is refused at the start"
+Write-Host "(N25) a cancelled run that a newer one replaced"
+Set-SnapLedger $ledgerPath @("| T1 | $($fx.Launch) | s1 | c1 | trk-ok | docs/** | | live |")
+$twoRuns = @((New-CoordActionsRun 'label' 'W' '11' 'CANCELLED'), (New-CoordActionsRun 'label' 'W' '12'))
+$link = 'https://github.com/example/repo/actions/runs/{0}/job/1{0}'
+foreach ($c in @(@('replaced', @('12'), '1 passed, 0 pending, 0 failing', $false), @('still listed', @('11', '12'), '1 passed, 0 pending, 1 failing', $true))) {
+    $listed = ConvertTo-Json -InputObject @($c[1] | ForEach-Object { @{ link = ($link -f $_) } }) -Compress
+    $r = Invoke-Snap -Rules @((New-CoordRule '^pr checks (21|41) .*--json link' $listed), (New-CoordRule '^pr list .*--head ' (ConvertTo-J @((New-ListItem 21 'trk-ok' $ok $twoRuns)))), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @((New-ListItem 41 'stray' $stray $twoRuns)))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+    Assert-Coord "N25 $($c[0]): the track's PR and the PR not in the ledger both count $($c[2])" ([regex]::Matches($r.Out, "(?m)^\s+checks: $($c[2])").Count -eq 2) $r.Out
+    Assert-Coord "N25 $($c[0]): attention names a failing check: $($c[3])" ($r.Last.Contains('T1 failing') -eq $c[3] -and $r.Last.Contains('PR #41 failing') -eq $c[3]) $r.Last
+}
+
+
 $gitOldDir = Join-Path $root 'gitstub-floor-old'
 [void][IO.Directory]::CreateDirectory($gitOldDir)
 [System.IO.File]::WriteAllText((Join-Path $gitOldDir 'git.cmd'), "@echo off`r`necho git version 2.37.9.windows.1`r`nexit /b 0`r`n", [System.Text.Encoding]::ASCII)

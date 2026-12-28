@@ -780,6 +780,8 @@ $plain = '[A-Za-z0-9._/-]+'
 Assert-Coord 'V25 the skill names the characters a branch name may hold in a command, the same as this script' ($skillText.Contains($plain) -and $skillText.Contains('it does not start with `-`') -and $scriptText.Contains("\A$plain\z"))
 $step5 = [regex]::Match($skillText, '(?s)\*\*Verify on origin\.\*\*.*?merge-base --is-ancestor').Value
 Assert-Coord 'V25 step 5 fetches the base by its exact name before the ancestor test' ($step5.Contains('+refs/heads/main:refs/remotes/origin/main')) $step5
+$step2s = [regex]::Match($skillText, '(?s)2\. Snapshot each repo:.*?open PRs').Value
+Assert-Coord 'V25 the snapshot step fetches the base by its exact name too' ($step2s.Contains('+refs/heads/main:refs/remotes/origin/main')) $step2s
 $readme = [System.IO.File]::ReadAllText((Join-Path $repoTop 'README.md'), $coordUtf8)
 $bullet = [regex]::Match($readme, '(?s)- `merge-verify\.ps1`:.*?(?=\r?\n- `)').Value
 Assert-Coord 'V25 the README says the branch is deleted only with -DeleteBranch' ($bullet.Contains('-DeleteBranch')) $bullet

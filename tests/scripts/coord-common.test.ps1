@@ -296,7 +296,7 @@ Assert-Coord 'C3 empty rollup -> nothing in any list' ($e.Pass.Count + $e.Pendin
 # A run that was cancelled because a newer run of the same check replaced it is not a failure. The shape is the one gh
 # returned for public pull requests: one head, one workflow and name, a CANCELLED run and a later one. In a row: the
 # runs in the rollup, as <C|G|P|F|S|N><run id>[:name:workflow] (cancelled, green, pending, failed, skipped, neutral),
-# the run ids `gh pr checks` lists ('!': the call fails), what is wanted.
+# the run ids `gh pr checks` lists ('?': an entry with no link; '!': the call fails), what is wanted.
 function Get-RollupText([string]$Runs, [string]$Listed, [int]$Number = 5) {
     $roll = @(foreach ($t in ($Runs -split ' ')) {
             $f = $t -split ':'
@@ -310,7 +310,7 @@ function Get-RollupText([string]$Runs, [string]$Listed, [int]$Number = 5) {
     $x = & {
         function Invoke-CoordGhJson([string[]]$GhArgs) {
             $script:rollCalls++
-            $links = @($Listed -split ' ' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ link = "https://github.com/example/repo/actions/runs/$_/job/1$_" } })
+            $links = @($Listed -split ' ' | Where-Object { $_ } | ForEach-Object { if ($_ -eq '?') { [pscustomobject]@{ name = 'x' }; return }; [pscustomobject]@{ link = "https://github.com/example/repo/actions/runs/$_/job/1$_" } })
             return [pscustomobject]@{ Ok = ($Listed -ne '!'); Data = $links; Error = 'x' }
         }
         Get-CoordCheckSummary $roll $Number 'https://github.com/example/repo'
@@ -330,6 +330,12 @@ $rollCases = @(
     @('gh pr checks still lists it (another event): not replaced', 'C11 G12', '11 12', 'pass=label pending= fail=label=CANCELLED'),
     @('gh pr checks does not list the newer run: not replaced', 'C11 G12', '13', 'pass=label pending= fail=label=CANCELLED'),
     @('gh pr checks fails: not replaced', 'C11 G12', '!', 'pass=label pending= fail=label=CANCELLED'),
+    @('a green run of one event does not vouch for a skipped one of the other', 'C11 G12 S13', '12 13', 'pass=label,label pending= fail=label=CANCELLED'),
+    @('the same with the skipped run first', 'C11 S12 G13', '12 13', 'pass=label,label pending= fail=label=CANCELLED'),
+    @('a skipped run that gh pr checks no longer lists does not matter', 'C11 S12 G13', '13', 'pass=label,label pending= fail='),
+    @('two events, both with a newer real run', 'C11 G12 P13', '12 13', 'pass=label pending=label fail='),
+    @('gh pr checks lists an older run too: not replaced', 'G10 C11 G12', '10 12', 'pass=label,label pending= fail=label=CANCELLED'),
+    @('an entry without a link: not replaced', 'C11 G12', '12 ?', 'pass=label pending= fail=label=CANCELLED'),
     @('another workflow: not replaced', 'C11 G12:label:V', '12', 'pass=label pending= fail=label=CANCELLED'),
     @('a name in another case: not replaced', 'C11 G12:Label:W', '12', 'pass=Label pending= fail=label=CANCELLED'),
     @('no workflow name: not replaced', 'C11:label: G12:label:', '12', 'pass=label pending= fail=label=CANCELLED'),

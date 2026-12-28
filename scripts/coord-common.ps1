@@ -1188,14 +1188,15 @@ function Get-CoordRunId($Check) {
 }
 
 # The detailsUrl of every CANCELLED run in $Rollup that a newer run of the same
-# check replaced. `gh pr view` lists both and does not name the event that
-# started a run; `gh pr checks` does, and lists only the newest run per name,
-# workflow and event. So two things must hold, or the run is not in the answer
-# and counts as failing:
-#   - the rollup has a run of the same workflow and name (ordinal) with a higher
-#     run id that did or does real work: not SKIPPED, NEUTRAL or CANCELLED;
-#   - `gh pr checks` lists that newer run and no longer lists the cancelled one.
-# gh is asked only when the first holds. A run that FAILED is never in the answer.
+# check (same workflow and name, ordinal) replaced. `gh pr view` lists both and
+# does not name the event that started a run; `gh pr checks` knows it, and lists
+# only the newest run per name, workflow and event. So the run is in the answer
+# only when `gh pr checks` no longer lists it, still lists at least one run of
+# that check, and EVERY run of that check it lists has a higher run id and did or
+# does real work (not SKIPPED, NEUTRAL or CANCELLED): which of them replaced it
+# cannot be seen, so all must qualify. Anything else, an answer with an entry
+# that has no link included, counts as failing. gh is asked only when some newer
+# run did real work. A run that FAILED is never in the answer.
 function Get-CoordReplacedRuns($Rollup, [int]$Pr, [string]$OriginUrl) {
     if ($Pr -le 0 -or -not $OriginUrl) { return @() }
     $runs = @(foreach ($c in @($Rollup)) {
@@ -1203,20 +1204,26 @@ function Get-CoordReplacedRuns($Rollup, [int]$Pr, [string]$OriginUrl) {
             $q = $c.PSObject.Properties
             $id = Get-CoordRunId $c
             if (-not $id -or -not $q['workflowName'] -or -not $c.workflowName -or -not $q['name'] -or -not $c.name -or -not $q['status'] -or -not $q['conclusion']) { continue }
-            [pscustomobject]@{ Id = $id; Url = [string]$c.detailsUrl; Key = [string]$c.workflowName + [char]0 + [string]$c.name; Done = ([string]$c.status -eq 'COMPLETED'); Result = [string]$c.conclusion }
+            [pscustomobject]@{ Id = $id; Url = [string]$c.detailsUrl; Key = [string]$c.workflowName + [char]0 + [string]$c.name; Done = ([string]$c.status -eq 'COMPLETED'); Result = [string]$c.conclusion; Real = $false }
         })
-    $pairs = @(foreach ($old in $runs) {
+    foreach ($x in $runs) { $x.Real = -not ($x.Done -and @('SKIPPED', 'NEUTRAL', 'CANCELLED') -contains $x.Result) }
+    $olds = @(foreach ($old in $runs) {
             if (-not $old.Done -or $old.Result -ne 'CANCELLED') { continue }
-            foreach ($new in $runs) {
-                if ($new.Id -gt $old.Id -and [string]::Equals($new.Key, $old.Key, [System.StringComparison]::Ordinal) -and
-                    -not ($new.Done -and @('SKIPPED', 'NEUTRAL', 'CANCELLED') -contains $new.Result)) { [pscustomobject]@{ Old = $old.Url; New = $new.Url } }
-            }
+            $same = @($runs | Where-Object { [string]::Equals($_.Key, $old.Key, [System.StringComparison]::Ordinal) })
+            if (@($same | Where-Object { $_.Real -and $_.Id -gt $old.Id }).Count) { [pscustomobject]@{ Run = $old; Same = $same } }
         })
-    if (-not $pairs.Count) { return @() }
+    if (-not $olds.Count) { return @() }
     $r = Invoke-CoordGhJson @('pr', 'checks', "$Pr", '--repo', $OriginUrl, '--json', 'link')
-    if (-not $r.Ok -or -not ($r.Data -is [array])) { return @() }
-    $links = @($r.Data | ForEach-Object { if ($_ -and $_.PSObject.Properties['link']) { [string]$_.link } })
-    return @($pairs | Where-Object { $links -ccontains $_.New -and $links -cnotcontains $_.Old } | ForEach-Object { $_.Old })
+    if (-not $r.Ok) { return @() }
+    $links = @(foreach ($e in @($r.Data)) {
+            if ($null -eq $e -or -not $e.PSObject.Properties['link'] -or -not $e.link) { return @() }
+            [string]$e.link
+        })
+    return @(foreach ($o in $olds) {
+            $listed = @($o.Same | Where-Object { $links -ccontains $_.Url })
+            $bad = @($listed | Where-Object { -not $_.Real -or $_.Id -le $o.Run.Id })
+            if ($listed.Count -and -not $bad.Count) { $o.Run.Url }
+        })
 }
 
 # gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). With
