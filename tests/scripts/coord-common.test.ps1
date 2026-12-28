@@ -35,6 +35,7 @@
 #       ragged row throw naming the ledger, no Tracks section -> no rows
 #   C3  check rollup: CheckRun and StatusContext shapes, pending and failing
 #       states, an item of unknown shape fails, and so does a null item
+#   C3b text other people wrote is printed on one line (Format-CoordShown)
 #   C4  changed files: a rename lists both paths; a bad ref is not "no files"
 #   C5  conflict preview: clean, conflicted paths, failed (bad ref)
 #   C6  ledger Repo cell -> repo: full path (trailing separator, case), unique
@@ -290,6 +291,22 @@ Assert-Coord 'C3 a null item beside a pass still fails' ($n.Fail.Count -eq 1 -an
 $e = Get-CoordCheckSummary @()
 Assert-Coord 'C3 empty rollup -> nothing in any list' ($e.Pass.Count + $e.Pending.Count + $e.Fail.Count -eq 0)
 
+# Text other people wrote (a check, file or branch name, a title) is printed on one line.
+$lsep = [string][char]0x2028
+$rlo = [string][char]0x202E
+$shownCases = @(
+    @('plain text is unchanged', 'docs/a b.md', 0, 'docs/a b.md'),
+    @('a non-ASCII letter is unchanged', ('gr' + [char]0x00FC + 'n'), 0, ('gr' + [char]0x00FC + 'n')),
+    @('a line feed, a return and a tab are spelled out', "a`nb`rc`td", 0, 'a<U+000A>b<U+000D>c<U+0009>d'),
+    @('a line separator and a direction mark are spelled out', ('a' + $lsep + 'b' + $rlo + 'c'), 0, 'a<U+2028>b<U+202E>c'),
+    @('a text over the limit is cut and says so', ('x' * 12), 10, (('x' * 10) + '...')),
+    @('a text at the limit is not cut', ('x' * 10), 10, ('x' * 10)),
+    @('empty stays empty', '', 10, '')
+)
+foreach ($sc in $shownCases) {
+    $got = try { Format-CoordShown $sc[1] $sc[2] } catch { "threw: $_" }
+    Assert-Coord "C3b $($sc[0])" ($got -ceq $sc[3]) $got
+}
 Write-Host "(C4, C5) changed files and conflict preview"
 $fx = New-CoordFixture $root 'c4'
 $mv = New-CoordBranch $fx 'mv' -Move @('src/app.txt', 'docs/app.txt')

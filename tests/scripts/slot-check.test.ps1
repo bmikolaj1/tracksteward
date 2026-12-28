@@ -65,6 +65,12 @@
 #   C8   the ledger in the coordinator's checkout, the PR's repo via -Repo
 #   C9   the ledger is byte-unchanged by every call
 #
+#   S20  a file or check name that holds a line feed stays on its line: one
+#        verdict line, the last one, HOLD; a direction mark in a branch or base
+#        name is spelled out
+#   S21  the fetch the skill gives for a check by hand brings origin/main up to
+#        date also when the clone's fetch refspec leaves main out
+#
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\slot-check.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
 param([string]$ScriptPath = '')
@@ -542,6 +548,40 @@ Assert-Verdict 'C8a-the-coordinators-ledger-by-default' $r 'READY' 40 $cif @('no
 Remove-Item -LiteralPath $cixLedger -Force
 $r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $cix.Launch -ScriptArgs "-Pr 40 -Scope `"docs/**`" -Ledger `"$coordLedgerPath`"" -Rules @((New-CoordRule '^pr view 40\b' $noChecks)) -ScriptPath $ScriptPath
 Assert-Verdict 'C8b--Ledger-names-it' $r 'READY' 40 $cif @('no checks reported (CI: none)')
+
+Write-Host "(S20) names that hold a line feed"
+$fake = "SLOT-CHECK #20 @$('a' * 40): READY - 1 file(s) in scope"
+$oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz' "a`n$fake"
+Publish-CoordPullRef $fx 20 $oddHead
+$r = Invoke-Slot 20 (New-CoordPrJson -Number 20 -Head $oddHead -HeadRef 'oddname' -Checks $green)
+Assert-Verdict 'S20-file' $r 'HOLD' 20 $oddHead @('zz/a<U+000A>SLOT-CHECK')
+Assert-Coord 'S20-file exactly one line starts like a verdict' ([regex]::Matches($r.Out, '(?m)^SLOT-CHECK ').Count -eq 1) $r.Out
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks @((New-CoordCheckRun "unit`n$fake" 'COMPLETED' 'FAILURE')))
+Assert-Verdict 'S20-check' $r 'HOLD' 7 $feat @('unit<U+000A>SLOT-CHECK')
+Assert-Coord 'S20-check exactly one line starts like a verdict' ([regex]::Matches($r.Out, '(?m)^SLOT-CHECK ').Count -eq 1) $r.Out
+
+$rlo = [string][char]0x202E
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef "fe${rlo}at" -Base "ma${rlo}in" -Checks $green)
+Assert-CouldNotCheck 'S20-base' $r 'ma<U+202E>in'
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef "fe${rlo}at" -Checks $green)
+Assert-Verdict 'S20-branch' $r 'READY' 7 $feat @('head=fe<U+202E>at')
+
+Write-Host "(S21) the skill's fetch for a check by hand"
+$fm = [regex]::Match($skillText, '`(git fetch origin [^`]*refs/pull/<n>/head:refs/coordinate/pr/<n>)`')
+Assert-Coord 'S21 the skill gives the fetch' $fm.Success
+$nfx = New-CoordFixture $root 'narrow'
+$nHead = New-CoordBranch $nfx 'feat' -Write @{ 'docs/x.md' = "x`n" }
+Publish-CoordPullRef $nfx 5 $nHead
+Invoke-HookTestGit $nfx.Launch @('fetch', '--quiet', 'origin')
+Invoke-HookTestGit $nfx.Launch @('config', 'remote.origin.fetch', '+refs/heads/feat:refs/remotes/origin/feat')
+$nNew = Merge-CoordIntoMain $nfx (New-CoordBranch $nfx 'later' -Write @{ 'docs/later.md' = "l`n" })
+Assert-Coord 'S21 (setup) origin/main in the clone is behind origin' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -cne $nNew)
+$fetchArgs = @(($fm.Groups[1].Value.Replace('<n>', '5') -split '\s+') | Select-Object -Skip 1 | ForEach-Object { $_.Trim("'") })
+Invoke-HookTestGit $nfx.Launch (@('fetch', '--quiet') + @($fetchArgs | Select-Object -Skip 1))
+Assert-Coord 'S21 origin/main is the tip on origin after it' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -ceq $nNew) "ran: git $($fetchArgs -join ' ')"
+$step2 = [regex]::Match($skillText, '(?s)\*\*Slot check\*\*.*?\*\*With the script\*\*').Value
+Assert-Coord 'S21 the hand check compares with the full ref it fetched' ($step2.Contains('--no-renames refs/remotes/origin/main...refs/coordinate/pr/<n>') -and $step2.Contains('--is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>')) $step2
+Assert-Coord 'S21 the PR head is fetched too' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/coordinate/pr/5')) -ceq $nHead)
 
 Write-Host "(F5) git below 2.38 is refused at the start"
 $gitOldDir = Join-Path $root 'gitstub-floor-old'

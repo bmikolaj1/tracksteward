@@ -112,6 +112,36 @@ function New-CoordStatusContext([string]$Context, [string]$State = 'SUCCESS') {
     return [ordered]@{ __typename = 'StatusContext'; context = $Context; state = $State }
 }
 
+# A commit on top of origin/main that adds one file, $Dir/$Name, whose name may
+# hold characters Windows cannot write to disk (a line feed); $Dir must not be
+# at the top of origin/main yet, and the names there are plain. The trees are
+# built by git mktree, so no working tree is involved; git fast-import refuses
+# such a name in newer versions of Git for Windows. Returns its sha.
+function New-CoordOddNameCommit {
+    param($Fx, [string]$Branch, [string]$Dir, [string]$Name)
+    Invoke-HookTestGit $Fx.Work @('fetch', '--quiet', 'origin')
+    $from = Get-CoordGitOut $Fx.Work @('rev-parse', 'origin/main')
+    $file = Join-Path $Fx.Base "$Branch.txt"
+    [System.IO.File]::WriteAllText($file, 'x', $coordUtf8)
+    $blob = Get-CoordGitOut $Fx.Work @('hash-object', '-w', '--no-filters', $file)
+    $sub = New-CoordTree $Fx $Branch @("100644 blob $blob`t$Name")
+    $top = @((Get-CoordGitOut $Fx.Work @('ls-tree', $from)) -split "`n")
+    $tree = New-CoordTree $Fx $Branch ($top + "040000 tree $sub`t$Dir")
+    $sha = Get-CoordGitOut $Fx.Work @('commit-tree', $tree, '-p', $from, '-m', 'odd name')
+    Invoke-HookTestGit $Fx.Work @('push', '--quiet', '--force', 'origin', "${sha}:refs/heads/$Branch")
+    return $sha
+}
+
+# Writes one tree object from `git ls-tree` style entries; returns its sha.
+function New-CoordTree {
+    param($Fx, [string]$Branch, [string[]]$Entries)
+    $file = Join-Path $Fx.Base "$Branch.tree"
+    [System.IO.File]::WriteAllText($file, (($Entries -join "`0") + "`0"), $coordUtf8)
+    $sha = & cmd.exe /d /c "git -C `"$($Fx.Work)`" mktree -z < `"$file`""
+    if ($LASTEXITCODE -ne 0) { throw "fixture mktree failed (exit $LASTEXITCODE)" }
+    return ([string]$sha).Trim()
+}
+
 function New-CoordPrJson {
     param([int]$Number, [string]$Head, [string]$HeadRef, [string]$State = 'OPEN', [string]$Base = 'main',
         [bool]$Draft = $false, [string]$Mergeable = 'MERGEABLE', [object[]]$Checks = @(), [string]$MergeCommit = '',

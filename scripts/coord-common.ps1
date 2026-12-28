@@ -1159,12 +1159,34 @@ function Test-CoordInScope {
     return $true
 }
 
+# Text that other people wrote (a file, check or branch name, a PR title), made
+# safe to print on one line: a control, format or line-separator character is
+# spelled out as <U+000A>. Not spelled out, and unable to break a line: a format
+# character above U+FFFF, and in Windows PowerShell 5.1 the soft hyphen. With $Max above 0 a longer text is cut there and
+# ends in '...'. For output only: a scope test or a git call gets the real text.
+function Format-CoordShown([string]$Text, [int]$Max = 0) {
+    $cut = ($Max -gt 0 -and $Text.Length -gt $Max)
+    if ($cut) { $Text = $Text.Substring(0, $Max) }
+    $odd = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]'
+    if ($Text -match $odd) {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($c in $Text.ToCharArray()) {
+            if ([string]$c -match $odd) { [void]$sb.Append(('<U+{0:X4}>' -f [int]$c)) }
+            else { [void]$sb.Append($c) }
+        }
+        $Text = $sb.ToString()
+    }
+    if ($cut) { $Text += '...' }
+    return $Text
+}
+
 # gh's statusCheckRollup -> { Pass; Pending; Fail } (check names). CheckRun:
 # status other than COMPLETED is pending; conclusion SUCCESS, NEUTRAL or
 # SKIPPED passes; anything else fails. StatusContext: SUCCESS passes, PENDING
 # or EXPECTED is pending, anything else fails. An item of neither shape fails,
 # and so does a null item: dropping it could leave zero checks, which reads as
-# "nothing to wait for".
+# "nothing to wait for". Known limit: gh lists a cancelled run beside the newer
+# run that replaced it, and the cancelled one counts as failing (the safe side).
 function Get-CoordCheckSummary {
     param($Rollup)
     $pass = New-Object System.Collections.Generic.List[string]

@@ -224,8 +224,9 @@ calls these from the plugin folder (`${CLAUDE_PLUGIN_ROOT}/scripts/`):
   against its scope and a conflict preview.
 - `slot-check.ps1`: prints a PR's full head sha, its files outside scope and its checks, ending
   `READY | WAIT | HOLD`.
-- `merge-verify.ps1`: confirms the merge commit on origin, deletes the branch only when its tip is
-  still the merged head, and checks the shared checkout and git config.
+- `merge-verify.ps1`: confirms the merge commit on origin and checks the shared checkout and git
+  config. It deletes the branch only with `-DeleteBranch`, and only when its tip is still the merged
+  head.
 - `prune-scan.ps1`: which worktrees and branches can go. One `SAFE (<evidence>)` or `KEEP <reason>`
   line per worktree, local branch and origin branch, and a last `PRUNE-SCAN:` count line. It removes
   nothing unless told to (`-Apply`, Windows only, after the user's OK); every unknown is KEEP.
