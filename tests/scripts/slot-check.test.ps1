@@ -75,6 +75,8 @@
 #        first file name that starts with a byte order mark is out of scope,
 #        and so is a file name with a backslash; a base with a double quote,
 #        which cannot be handed to git here, is not checked
+#   S23  a moved submodule outside the scope -> HOLD naming it, also when
+#        .gitmodules or the config tells git to ignore it; in scope -> READY
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\slot-check.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -619,6 +621,17 @@ $r = Invoke-Slot 23 (New-CoordPrJson -Number 23 -Head $bsHead -HeadRef 'backslas
 Assert-Verdict 'S22-backslash' $r 'HOLD' 23 $bsHead @('OUT: src\sub/evil.md')
 $r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Base 'ma"in' -Checks $green)
 Assert-CouldNotCheck 'S22-quote-base' $r 'double quote'
+
+Write-Host "(S23) a moved submodule is a changed file, also when git is told to ignore it"
+foreach ($by in $coordSubmoduleIgnored) {
+    $fx = New-CoordSubmoduleFixture $root "sub-$by" $by
+    Publish-CoordPullRef $fx 24 $fx.Bump
+    $subPr = New-CoordPrJson -Number 24 -Head $fx.Bump -HeadRef 'bump' -Checks $green
+    $r = Invoke-Slot 24 $subPr -Scope 'in.txt'
+    Assert-Verdict "S23-out (ignored by: $by)" $r 'HOLD' 24 $fx.Bump @('OUT: sub')
+}
+$r = Invoke-Slot 24 $subPr -Scope '"in.txt,sub"'
+Assert-Verdict 'S23-in (the submodule is in scope)' $r 'READY' 24 $fx.Bump
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
