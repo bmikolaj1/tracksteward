@@ -57,6 +57,9 @@
 #   G14 the reftable ref storage: HEAD is a stub, so git is asked for the branch; a git that cannot
 #      read it is a warning, for a track and for the coordinator's own session
 #   G15 a tree git names no main checkout for (a worktree of a --separate-git-dir repository): a warning
+#   G16 a slow machine: a run that ends in the time budget warning is run once more; twice is UNCHECKED on a
+#      hosted runner and red elsewhere, more than a few in one suite run are red, and a wrong verdict without that
+#      warning is red at once
 #   S6 plugin wiring: hooks.json shape and launcher (space, brackets, backtick; a
 #      sibling folder is not run), the ..\scripts layout, the off switch, the
 #      anchor policy and pruning, name-only Session cells, no registered ledger
@@ -198,6 +201,9 @@ function Start-TestProcess {
     return @{ Code = $p.ExitCode; Out = $out; Err = $err.Trim(); Ms = $ms }
 }
 
+# How long past the start-up baseline a call that must not wait for a network host may take: the guard's 3 s budget and
+# some slack; on a hosted runner the 8.5 s that the guard leaves of its hook timeout (a shorter wait shows only in a local run).
+$stallMs = if ($env:TRACKSTEWARD_SKIP_TIMING -ceq '1') { 8500 } else { 3400 }
 # Startup cost of a bare powershell.exe: the budget bounds what the script does,
 # not the process launch, so the timing rows subtract this (median of 3).
 function Get-StartupBaselineMs {
@@ -406,11 +412,62 @@ function New-SessionStartJson {
     return (ConvertTo-HookTestAsciiJson (ConvertTo-Json -InputObject $e -Depth 4 -Compress))
 }
 
+# A slow machine (run 52373280366: G2-27 went red because the guard ran out of its time budget). The guard then allows
+# the edit with a warning that says so, or says that it could not update its anchor file: not what the row is about. Such
+# a run is made once more, from the same anchor files. When it warns again its rows read UNCHECKED on a hosted runner
+# (TRACKSTEWARD_SKIP_TIMING=1), and red anywhere else: a guard that has become slow must not hide there. A slow machine
+# hits a case here and there, so after $slowMax runs with that warning in one suite run, the next one is red at once,
+# anywhere: that is the guard. Any other verdict is judged as it is, at once. A row whose subject is the timeout passes
+# -TimeoutExpected.
+$slowRx = '(?s)timed out after \d+ ms \(.*\); this edit is NOT guarded|\(under 200 ms of the budget left\)'
+$slowMax = 6
+$slowRuns = 0
+function Test-TimedOut($R) {
+    $v = Get-Verdict $R
+    return ($v.Kind -eq 'warn' -and $v.Msg -match $slowRx)
+}
+# What a run can change and the next one reads, as path -> content: the anchors, and the ledger a stub git deletes
+# (CSG_DEL). Not the stub's log and call count: a git call in either run counts.
+function Get-RunFiles([hashtable]$Envs) {
+    $files = @($Envs['CSG_DEL'] | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    $files += @(Get-ChildItem -LiteralPath (Join-Path $Envs['COORD_INDEX_DIR'] 'sessions') -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $state = @{}
+    foreach ($f in $files) { $state[$f] = try { [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($f)) } catch { $null } }
+    return $state
+}
+function Restore-RunFiles([hashtable]$Envs, [hashtable]$Before) {
+    $now = Get-RunFiles $Envs
+    foreach ($f in $now.Keys) { if (-not $Before.ContainsKey($f)) { Remove-Item -LiteralPath $f -Force } }
+    foreach ($f in $Before.Keys) { if ($null -ne $Before[$f] -and $Before[$f] -cne $now[$f]) { [System.IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($Before[$f])) } }
+}
+function Invoke-SlowRetry([scriptblock]$Run, [hashtable]$Envs) {
+    $before = Get-RunFiles $Envs
+    $r = & $Run
+    if (-not (Test-TimedOut $r)) { return $r }
+    $script:slowRuns++
+    if ($script:slowRuns -le $slowMax) {
+        Write-Host ("info  the guard ran out of its time budget ({0} ms), the case runs once more: {1}" -f $r.Ms, (Get-Tail $r.Out))
+        Restore-RunFiles $Envs $before
+        $r = & $Run
+        if (-not (Test-TimedOut $r)) { return $r }
+        $script:slowRuns++
+        if ($env:TRACKSTEWARD_SKIP_TIMING -ceq '1' -and $script:slowRuns -le $slowMax) { $r.Slow = 'unchecked'; return $r }
+    }
+    $r.Slow = 'fail'
+    return $r
+}
+# Reports a row that judges run $R and found $Ok.
+function Report-Run([bool]$Ok, [string]$Name, $R, [string]$Detail = '') {
+    if ($R.Slow -ceq 'unchecked') { Skip $Name "a slow machine: the guard ran out of its time budget twice; $(Get-Tail $R.Out)"; return }
+    if ($R.Slow) { $Detail = "the guard ran out of its time budget; $Detail" }
+    Report ($Ok -and -not $R.Slow) $Name $Detail
+}
+
 # Runs the hook. Launcher 'file' = powershell.exe -File (reads [ ] in a path as a
 # wildcard, so it can run a sibling folder's copy); 'escaped' = the hooks.json
 # way: -Command, the path wildcard-escaped, the exit code forwarded.
 function Invoke-Guard {
-    param([string]$Json, [hashtable]$ExtraEnv = @{}, [string]$ProjectDir = '', [string]$StubDir = '', [string]$Script = '', [int]$Seconds = 90, [string]$Launcher = 'file', [int]$StdinDelayMs = 0)
+    param([string]$Json, [hashtable]$ExtraEnv = @{}, [string]$ProjectDir = '', [string]$StubDir = '', [string]$Script = '', [int]$Seconds = 90, [string]$Launcher = 'file', [int]$StdinDelayMs = 0, [switch]$TimeoutExpected)
     if (-not $Script) { $Script = $hookPath }
     if (-not (Test-Path -LiteralPath $Script)) { return @{ Code = 'hook script missing'; Out = ''; Err = ''; Ms = 0 } }
     $envs = @{ COORD_INDEX_DIR = $idxDir; COORD_TODAY = $today }
@@ -423,12 +480,14 @@ function Invoke-Guard {
         $args1 = '-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     }
     else { $args1 = '-NoProfile -ExecutionPolicy Bypass -File "' + $Script + '"' }
-    return (Start-TestProcess -Arguments $args1 -StdinText $Json -ExtraEnv $envs -Seconds $Seconds -StdinDelayMs $StdinDelayMs)
+    $run = { Start-TestProcess -Arguments $args1 -StdinText $Json -ExtraEnv $envs -Seconds $Seconds -StdinDelayMs $StdinDelayMs }
+    if ($TimeoutExpected) { return (& $run) }
+    return (Invoke-SlowRetry $run $envs)
 }
 function Invoke-Edit {
-    param([string]$Cwd, [string]$Path, [string]$Tool = 'Edit', [string]$Session = 'sess-test', [string]$ProjectDir = '', [hashtable]$ExtraEnv = @{}, [string]$StubDir = '', [string]$Script = '', [string]$Launcher = 'file', [string]$PathKey = '', [int]$StdinDelayMs = 0)
+    param([string]$Cwd, [string]$Path, [string]$Tool = 'Edit', [string]$Session = 'sess-test', [string]$ProjectDir = '', [hashtable]$ExtraEnv = @{}, [string]$StubDir = '', [string]$Script = '', [string]$Launcher = 'file', [string]$PathKey = '', [int]$StdinDelayMs = 0, [switch]$TimeoutExpected)
     $json = New-GuardEvent -Tool $Tool -Path $Path -Cwd $Cwd -Session $Session -PathKey $PathKey
-    return (Invoke-Guard -Json $json -ExtraEnv $ExtraEnv -ProjectDir $ProjectDir -StubDir $StubDir -Script $Script -Launcher $Launcher -StdinDelayMs $StdinDelayMs)
+    return (Invoke-Guard -Json $json -ExtraEnv $ExtraEnv -ProjectDir $ProjectDir -StubDir $StubDir -Script $Script -Launcher $Launcher -StdinDelayMs $StdinDelayMs -TimeoutExpected:$TimeoutExpected)
 }
 
 # ---------------------------------------------------------------------------
@@ -468,21 +527,21 @@ function Show-Run($R, $V) {
 }
 function Test-Allow([string]$Name, $R) {
     $v = Get-Verdict $R
-    Report ($v.Kind -eq 'allow') "$Name -> silent allow" (Show-Run $R $v)
+    Report-Run ($v.Kind -eq 'allow') "$Name -> silent allow" $R (Show-Run $R $v)
 }
 function Test-NoBlock([string]$Name, $R) {
     $v = Get-Verdict $R
-    Report ($v.Kind -eq 'allow' -or $v.Kind -eq 'warn') "$Name -> exit 0, not blocked" (Show-Run $R $v)
+    Report-Run ($v.Kind -eq 'allow' -or $v.Kind -eq 'warn') "$Name -> exit 0, not blocked" $R (Show-Run $R $v)
 }
 function Test-Warn([string]$Name, $R, [string[]]$Has = @()) {
     $v = Get-Verdict $R
     $miss = if ($v.Kind -eq 'warn') { Test-HasAll $v.Msg $Has } else { 'not a warning' }
-    Report ($v.Kind -eq 'warn' -and -not $miss) "$Name -> exit 0 with one systemMessage" ("$miss; " + (Show-Run $R $v))
+    Report-Run ($v.Kind -eq 'warn' -and -not $miss) "$Name -> exit 0 with one systemMessage" $R ("$miss; " + (Show-Run $R $v))
 }
 function Test-Block([string]$Name, $R, [string[]]$Has = @()) {
     $v = Get-Verdict $R
     $miss = if ($v.Kind -eq 'block') { Test-HasAll $v.Msg $Has } else { 'not a block' }
-    Report ($v.Kind -eq 'block' -and -not $miss) "$Name -> exit 2, refusal on stderr" ("$miss; " + (Show-Run $R $v))
+    Report-Run ($v.Kind -eq 'block' -and -not $miss) "$Name -> exit 2, refusal on stderr" $R ("$miss; " + (Show-Run $R $v))
 }
 
 function Get-ScopeMsg([string]$Path, [string]$Track, [string]$Globs) {
@@ -761,7 +820,8 @@ Invoke-Group 'G2 anchors' {
     $r = Invoke-Edit -Cwd $wtB1 -Path (Join-Path $wtB1 'lib\ok.ps1') -Session 'sa-late' -ProjectDir $repoB
     Test-NoBlock 'G2-9 opened on B main (no listed ledger), first edit inside B1 (cwd binds B1)' $r
     $lines = @([System.IO.File]::ReadAllText($af) -split "`n" | Where-Object { $_.Trim() })
-    Report ($lines.Count -eq 2 -and [string]::Equals($lines[1].Trim(), $wtB1, [StringComparison]::OrdinalIgnoreCase)) 'G2-10 the first binding appends the worktree root to the anchor file as a second line' ("lines: " + ($lines -join ' / '))
+    Report-Run ($lines.Count -eq 2 -and [string]::Equals($lines[1].Trim(), $wtB1, [StringComparison]::OrdinalIgnoreCase)) 'G2-10 the first binding appends the worktree root to the anchor file as a second line' $r ("lines: " + ($lines -join ' / '))
+    if ($r.Slow) { $null = Write-AnchorFile 'sa-late' @($repoB, $wtB1) }   # the next rows need the line that a run out of time did not append
     $startedOutside = "this session started outside track TB's worktree; it is guarded only from its first edit there; start the track in its worktree"
     Test-Warn 'G2-11 after a cd back to B main, an in-scope path in B1 is allowed with the started-outside warning' (Invoke-Edit -Cwd $repoB -Path (Join-Path $wtB1 'lib\ok.ps1') -Session 'sa-late' -ProjectDir $repoB) @($startedOutside)
     Test-Block 'G2-12 after a cd back to B main, an out-of-scope path in B1 is still blocked' (Invoke-Edit -Cwd $repoB -Path (Join-Path $wtB1 'other\x.txt') -Session 'sa-late' -ProjectDir $repoB) @((Get-ScopeTail 'TB' 'lib/**'))
@@ -934,7 +994,7 @@ Invoke-Group 'G3 paths' {
     $netHas = @('is a network or device path; the guard cannot verify where it lands')
     $r = Invoke-Edit -Cwd $wtA1 -Path '\\csg-no-such-host.invalid\share\x.txt' -Tool 'Write'
     Test-Block 'G3-50 a UNC target is refused' $r $netHas
-    Report ((Test-Ran $r @('block')) -and $r.Ms -lt ($baselineMs + 3400)) 'G3-51 ... without waiting for the host' "took $($r.Ms) ms, limit $($baselineMs + 3400) ms"
+    Report-Run ((Test-Ran $r @('block')) -and $r.Ms -lt ($baselineMs + $stallMs)) 'G3-51 ... without waiting for the host' $r "took $($r.Ms) ms, limit $($baselineMs + $stallMs) ms"
     Test-Block 'G3-52 the same target with forward slashes is refused, and named as it was typed' (Invoke-Edit -Cwd $wtA1 -Path '//csg-no-such-host.invalid/share/x.txt' -Tool 'Write') @('coord-scope-guard: //csg-no-such-host.invalid/share/x.txt is a network or device path')
     foreach ($pre in @('\\?\', '\\.\')) {
         Test-Block "G3-53 the in-scope file spelled $pre<A1>\src\a1\x.ps1 is refused" (Invoke-Edit -Cwd $wtA1 -Path ($pre + (Join-Path $wtA1 'src\a1\x.ps1')) -Tool 'Write') $netHas
@@ -1041,13 +1101,13 @@ Invoke-Group 'G5 index, trust, size' {
     $env1 = @{ CSG_LOG = $files.Log; CSG_COUNT = $files.Count; CSG_REAL = $realGit }
     $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -ExtraEnv $env1 -StubDir $stubGeneric
     Test-Allow 'G5-1 no index file (today or yesterday): out-of-scope path' $r
-    Report ((Test-Ran $r @('allow')) -and (Get-StubCalls $files) -eq 0 -and -not (Test-Path -LiteralPath $files.Log)) 'G5-2 no index file: the stub git on PATH was called zero times' ("calls: $(Get-StubCalls $files)")
+    Report-Run ((Test-Ran $r @('allow')) -and (Get-StubCalls $files) -eq 0 -and -not (Test-Path -LiteralPath $files.Log)) 'G5-2 no index file: the stub git on PATH was called zero times' $r ("calls: $(Get-StubCalls $files)")
     # control: the same stub does see calls when an index exists
     $files = New-StubFiles 'withindex'
     $null = Use-Ledger -Rows @((RowA1))
     $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -ExtraEnv @{ CSG_LOG = $files.Log; CSG_COUNT = $files.Count; CSG_REAL = $realGit } -StubDir $stubGeneric
     Test-Block 'G5-3 control: with an index, the pass-through stub still lets the guard block' $r @($stdScopeTail)
-    Report ((Get-StubCalls $files) -gt 0) 'G5-4 control: with an index the guard does call git (so the zero-call row can fail)' ("calls: $(Get-StubCalls $files)")
+    Report-Run ((Get-StubCalls $files) -gt 0) 'G5-4 control: with an index the guard does call git (so the zero-call row can fail)' $r ("calls: $(Get-StubCalls $files)")
 
     # torn last line, duplicates, entry past 64 KiB
     Reset-State
@@ -1184,7 +1244,7 @@ Invoke-Group 'G6 canonical ledger' {
     Set-TestIndex -Date $today -Paths @($unc, $canon)
     $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt')
     Test-Block 'G6-5 a UNC entry in the index is skipped; the canonical ledger after it still guards' $r @($stdScopeTail)
-    Report ((Test-Ran $r @('block')) -and $r.Ms -lt ($baselineMs + 3400)) 'G6-6 a UNC entry does not stall the call' ("took $($r.Ms) ms, limit $($baselineMs + 3400) ms")
+    Report-Run ((Test-Ran $r @('block')) -and $r.Ms -lt ($baselineMs + $stallMs)) 'G6-6 a UNC entry does not stall the call' $r ("took $($r.Ms) ms, limit $($baselineMs + $stallMs) ms")
 
     # a ledger not named for the index's date
     Reset-State
@@ -1326,7 +1386,7 @@ Invoke-Group 'G9 runtime' {
     # a git that sleeps 10 s per call
     $null = Use-Ledger -Rows @((RowA1))
     $addr = New-LoopbackAddr
-    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '11'; CSG_SLEEP_ADDR = $addr }
+    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '11'; CSG_SLEEP_ADDR = $addr } -TimeoutExpected
     Write-Host ("info  git sleeping 10 s per call: wall-clock {0} ms (start-up baseline {1} ms)" -f $r.Ms, $baselineMs)
     Test-Warn 'G9-5 a git that sleeps 10 s: the call allows with the timeout warning' $r @('timed out after ', ' ms (', '); this edit is NOT guarded')
     Report-Timing ((Test-Ran $r @('warn')) -and $r.Ms -lt $limit) 'G9-6 a git that sleeps 10 s: the call ends inside the 3 s budget (plus start-up and the kill)' "took $($r.Ms) ms, limit $limit ms"
@@ -1334,7 +1394,7 @@ Invoke-Group 'G9 runtime' {
 
     # a git that sleeps ~1 s per call: each call is under the 2 s bound, together past the 3 s budget
     $addr = New-LoopbackAddr
-    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '2'; CSG_SLEEP_ADDR = $addr }
+    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '2'; CSG_SLEEP_ADDR = $addr } -TimeoutExpected
     Write-Host ("info  git sleeping about 1 s per call: wall-clock {0} ms (start-up baseline {1} ms)" -f $r.Ms, $baselineMs)
     Test-Warn 'G9-8 a git that sleeps about 1 s per call: the budget runs out, the call allows with the deadline warning' $r @('timed out after ', ' ms (', '); this edit is NOT guarded')
     Report-Timing ((Test-Ran $r @('warn')) -and $r.Ms -lt $limit) 'G9-9 a git that sleeps about 1 s per call: the call ends inside the budget' "took $($r.Ms) ms, limit $limit ms"
@@ -1342,7 +1402,7 @@ Invoke-Group 'G9 runtime' {
 
     # the git call made through Get-CoordMainRoot is bounded the same way
     $addr = New-LoopbackAddr
-    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '11'; CSG_SLEEP_ADDR = $addr; CSG_SLEEP_MATCH = 'worktree list' }
+    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_REAL = $realGit; CSG_SLEEP_PINGS = '11'; CSG_SLEEP_ADDR = $addr; CSG_SLEEP_MATCH = 'worktree list' } -TimeoutExpected
     Write-Host ("info  only 'git worktree list' sleeping 10 s: wall-clock {0} ms" -f $r.Ms)
     Test-Warn 'G9-11 only the Get-CoordMainRoot call (worktree list) sleeps 10 s: timeout warning, edit allowed' $r @('timed out after ', '); this edit is NOT guarded')
     Report-Timing ((Test-Ran $r @('warn')) -and $r.Ms -lt $limit) 'G9-12 only the worktree-list call sleeps 10 s: the call ends inside the budget' "took $($r.Ms) ms, limit $limit ms"
@@ -1351,7 +1411,7 @@ Invoke-Group 'G9 runtime' {
     # a git that starts a child holding its stdout and exits at once
     $addr = New-LoopbackAddr
     $files = New-StubFiles 'child'
-    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubChild -ExtraEnv @{ CSG_LOG = $files.Log; CSG_CHILD_ADDR = $addr }
+    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubChild -ExtraEnv @{ CSG_LOG = $files.Log; CSG_CHILD_ADDR = $addr } -TimeoutExpected
     Write-Host ("info  git leaving a child on its stdout (8 s): wall-clock {0} ms" -f $r.Ms)
     Test-NoBlock 'G9-14 a git whose child holds its stdout open' $r
     Report-Timing ((Test-Ran $r @('allow', 'warn')) -and $r.Ms -lt $limit) 'G9-15 a git whose child holds its stdout open: the call returns inside the budget, not after the child ends (about 8 s)' "took $($r.Ms) ms, limit $limit ms"
@@ -1436,7 +1496,7 @@ Invoke-Group 'G10 midnight' {
     $files = New-StubFiles 'midnight-none'
     $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StubDir $stubGeneric -ExtraEnv @{ CSG_LOG = $files.Log; CSG_COUNT = $files.Count; CSG_REAL = $realGit }
     Test-Allow 'G10-13 neither today nor yesterday has an index' $r
-    Report ((Test-Ran $r @('allow')) -and (Get-StubCalls $files) -eq 0) 'G10-14 neither index exists: zero git calls' ("calls: $(Get-StubCalls $files)")
+    Report-Run ((Test-Ran $r @('allow')) -and (Get-StubCalls $files) -eq 0) 'G10-14 neither index exists: zero git calls' $r ("calls: $(Get-StubCalls $files)")
 
     # an invalid COORD_TODAY is ignored (the real date is used)
     $real = (Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
@@ -1449,7 +1509,11 @@ Invoke-Group 'G10 midnight' {
     # guard's own work, not the stdin wait, JSON parse and coord-common load that come first. 3500 ms of stdin delay
     # was past the whole old budget, so the guard allowed with a "timed out" warning where a block was due.
     $null = Use-Ledger -Rows @((RowA1))
-    Test-Block 'G10-16 a slow start (stdin ends 3500 ms late): the out-of-scope edit is still blocked, not allowed with a timeout warning' (Invoke-Edit -Cwd $wtA1 -Path $outPath -StdinDelayMs 3500) @($stdScopeTail)
+    # A timeout here is also what the row is about: it is a slow machine only when the same edit without the delay times
+    # out twice as well.
+    $r = Invoke-Edit -Cwd $wtA1 -Path $outPath -StdinDelayMs 3500
+    if ($r.Slow -and (Invoke-Edit -Cwd $wtA1 -Path $outPath).Slow -cne 'unchecked') { $r.Slow = 'fail' }
+    Test-Block 'G10-16 a slow start (stdin ends 3500 ms late): the out-of-scope edit is still blocked, not allowed with a timeout warning' $r @($stdScopeTail)
 }
 
 # ===========================================================================
@@ -1491,9 +1555,10 @@ Invoke-Group 'G11 round-1 fixes' {
     # control: line 1 is a main checkout but its ledger is NOT listed; the row sits in another listed ledger
     $null = Use-Ledger -Rows @((RowA1)) -Repo $repoB
     $af = Write-AnchorFile 'sa-notcoord' @($repoA)
-    Test-Block 'F2-4 control: line 1 is A main but A ledger is not listed: cwd in A1 still binds, out-of-scope Write blocked' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -Tool 'Write' -Session 'sa-notcoord' -ProjectDir $repoA) @($stdScopeTail)
+    $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -Tool 'Write' -Session 'sa-notcoord' -ProjectDir $repoA
+    Test-Block 'F2-4 control: line 1 is A main but A ledger is not listed: cwd in A1 still binds, out-of-scope Write blocked' $r @($stdScopeTail)
     $lines = @([System.IO.File]::ReadAllText($af) -split "`n" | Where-Object { $_.Trim() })
-    Report ($lines.Count -eq 2) 'F2-5 control: that session still gets its second anchor line' ("lines: " + ($lines -join ' / '))
+    Report-Run ($lines.Count -eq 2) 'F2-5 control: that session still gets its second anchor line' $r ("lines: " + ($lines -join ' / '))
 
     # --- F3: worktree-isolated subagents of the acting repo ---
     & $stdLedger
@@ -1646,9 +1711,9 @@ Invoke-Group 'S6 plugin wiring' {
     $launchArgs = '-NoProfile -ExecutionPolicy Bypass -Command "' + $launchText + '"'
     $null = Use-Ledger -Rows @((RowA1))
     $envs = @{ COORD_INDEX_DIR = $idxDir; COORD_TODAY = $today; CLAUDE_PLUGIN_ROOT = $plugRoot }
-    $rb = Start-TestProcess -Arguments $launchArgs -StdinText (New-GuardEvent -Tool 'Write' -Path (Join-Path $wtA1 'other\x.txt') -Cwd $wtA1) -ExtraEnv $envs
+    $rb = Invoke-SlowRetry { Start-TestProcess -Arguments $launchArgs -StdinText (New-GuardEvent -Tool 'Write' -Path (Join-Path $wtA1 'other\x.txt') -Cwd $wtA1) -ExtraEnv $envs } $envs
     Test-Block 'S6-7 the hooks.json launcher, plugin folder "plug in [1] b`t": an out-of-scope Write blocks (exit 2 reaches the caller)' $rb @($stdScopeTail)
-    $ra = Start-TestProcess -Arguments $launchArgs -StdinText (New-GuardEvent -Tool 'Write' -Path (Join-Path $wtA1 'src\a1\x.ps1') -Cwd $wtA1) -ExtraEnv $envs
+    $ra = Invoke-SlowRetry { Start-TestProcess -Arguments $launchArgs -StdinText (New-GuardEvent -Tool 'Write' -Path (Join-Path $wtA1 'src\a1\x.ps1') -Cwd $wtA1) -ExtraEnv $envs } $envs
     Test-Allow 'S6-8 the same launcher: an in-scope Write is a silent allow' $ra
     Report (-not (Test-Path -LiteralPath $sibMarker)) 'S6-8b the launcher did not run the sibling folder''s copy that "[1]" matches as a wildcard' 'the sibling stand-in ran'
 
@@ -1671,7 +1736,7 @@ Invoke-Group 'S6 plugin wiring' {
     $offFiles = New-StubFiles 'off'
     $roff = Invoke-Edit -Cwd $wtA1 -Path $outP -Tool 'Write' -StubDir $stubGeneric -ExtraEnv @{ TRACKSTEWARD_GUARD = 'off'; CSG_COUNT = $offFiles.Count; CSG_REAL = $realGit }
     Test-Allow 'S6-13 switch off with a bound row: allow' $roff
-    Report ((Get-StubCalls $offFiles) -eq 0) 'S6-14 switch off: zero git calls' ('calls: ' + (Get-StubCalls $offFiles))
+    Report-Run ((Get-StubCalls $offFiles) -eq 0) 'S6-14 switch off: zero git calls' $roff ('calls: ' + (Get-StubCalls $offFiles))
     $null = Invoke-Guard -Json (New-SessionStartJson -Session 'sa-off' -Cwd $wtA1) -ExtraEnv @{ TRACKSTEWARD_GUARD = 'off' }
     Report (-not (Test-Path -LiteralPath (Get-AnchorPath 'sa-off'))) 'S6-15 switch off: SessionStart writes no anchor even with today''s index' ''
     $null = Invoke-Guard -Json (New-SessionStartJson -Session 'sa-on' -Cwd $wtA1)
@@ -1773,7 +1838,7 @@ Invoke-Group 'S6 plugin wiring' {
     $null = Use-Ledger -Rows @((RowA1))
     $rq = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA2 'src\a2\x.ps1') -Tool 'Write'
     Test-Block 'S6-36 a write into a tree no row names is refused as out of scope' $rq @($stdScopeTail)
-    Report (([string]$rq.Err).IndexOf('names that tree') -lt 0) 'S6-36b the refusal carries no cross-row note when no row names the tree' (Get-Tail $rq.Err)
+    Report-Run (([string]$rq.Err).IndexOf('names that tree') -lt 0) 'S6-36b the refusal carries no cross-row note when no row names the tree' $rq (Get-Tail $rq.Err)
 }
 
 # ===========================================================================
@@ -1946,9 +2011,64 @@ Invoke-Group 'G15 no main checkout' {
     $null = Write-AnchorFile 'sa-sepc' @($repoA)
     $r = Invoke-Edit -Cwd $repoA -Path (Join-Path $sepWt 'x.txt') -Tool 'Write' -Session 'sa-sepc' -ProjectDir $repoA
     Test-Warn 'G15-4 a coordinator session writing into that worktree: a warning' $r @($noMain, '; this edit is NOT guarded')
-    Report (-not ([string]$r.Out).Contains('git failed')) 'G15-5 ... which does not say git failed' (Get-Tail $r.Out)
+    Report-Run (-not ([string]$r.Out).Contains('git failed')) 'G15-5 ... which does not say git failed' $r (Get-Tail $r.Out)
     Reset-State
     Test-Allow 'G15-6 control: with no index the same edit is a silent allow' (Invoke-Edit -Cwd $sepWt -Path (Join-Path $sepWt 'x.txt') -Tool 'Write')
+}
+
+# ===========================================================================
+# G16 a slow machine is told from a wrong guard
+# ===========================================================================
+Invoke-Group 'G16 slow machine' {
+    # A stand-in for the guard. It counts its runs in CSG_COUNT. The first CSG_TIMEOUTS runs end in a budget warning
+    # (CSG_TEXT); the next ones block, or, with CSG_WRONG set, allow in silence. Each run writes an anchor and deletes the
+    # file CSG_DEL, and fails when it does not find both as the run before found them.
+    $fake = Join-Path $root 'fake-guard.ps1'
+    [System.IO.File]::WriteAllText($fake, (@(
+                '$null = [Console]::In.ReadToEnd()'
+                '[System.IO.File]::AppendAllText($env:CSG_COUNT, "x")'
+                '$anchor = Join-Path $env:COORD_INDEX_DIR "sessions\fake.anchor"'
+                'if ((Test-Path -LiteralPath $anchor) -or -not (Test-Path -LiteralPath $env:CSG_DEL)) { [Console]::Error.WriteLine("not the files the run before found"); exit 3 }'
+                '[System.IO.File]::WriteAllText($anchor, "x"); [System.IO.File]::Delete($env:CSG_DEL)'
+                'if ([System.IO.File]::ReadAllText($env:CSG_COUNT).Length -le [int]$env:CSG_TIMEOUTS) { "{""systemMessage"":""coord-scope-guard: $env:CSG_TEXT""}"; exit 0 }'
+                'if ($env:CSG_WRONG) { exit 0 }'
+                '[Console]::Error.WriteLine("coord-scope-guard: blocked"); exit 2'
+            ) -join "`r`n"), $utf8)
+    Reset-State
+    $sessDir = Join-Path $idxDir 'sessions'
+    [void][IO.Directory]::CreateDirectory($sessDir)
+    $keep = @($env:TRACKSTEWARD_SKIP_TIMING, $script:slowRuns, $script:passed, $script:failed, $script:skipped)
+    $late = 'timed out after 2500 ms (git rev-parse in C:/x); this edit is NOT guarded'
+    $lateAnchor = 'session anchor C:/x not updated (under 200 ms of the budget left)'
+    # What Test-Block reports for one edit judged by the stand-in, how often the guard ran, and the count of runs with
+    # the budget warning after it ($Before: the count before it).
+    $row = {
+        param([string]$Tag, [int]$Timeouts, [string]$Text, [string]$Wrong, [string]$Hosted, [int]$Before)
+        $env:TRACKSTEWARD_SKIP_TIMING = $Hosted
+        $script:slowRuns = $Before; $script:passed = 0; $script:failed = 0; $script:skipped = 0
+        $count = Join-Path $root "fake-$Tag.count"
+        $del = Join-Path $root "fake-$Tag.del"
+        [System.IO.File]::WriteAllText($del, 'x')
+        $r = Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtA1 'other\x.txt') -Script $fake -ExtraEnv @{ CSG_COUNT = $count; CSG_DEL = $del; CSG_TIMEOUTS = "$Timeouts"; CSG_TEXT = $Text; CSG_WRONG = $Wrong } 6>$null
+        Test-Block 'G16 stand-in' $r @('blocked') 6>$null
+        Remove-Item -LiteralPath (Join-Path $sessDir 'fake.anchor') -Force -ErrorAction SilentlyContinue
+        return "pass $script:passed, fail $script:failed, unchecked $script:skipped; runs $([System.IO.File]::ReadAllText($count).Length); late $script:slowRuns"
+    }
+    $cases = @(
+        @('right', 0, $late, '', '1', 0, 'pass 1, fail 0, unchecked 0; runs 1; late 0', 'a right guard on a fast machine: one run, green'),
+        @('once', 1, $late, '', '1', 0, 'pass 1, fail 0, unchecked 0; runs 2; late 1', 'a right guard that times out once: green in the second run, which finds the files as the first did'),
+        @('anchor', 1, $lateAnchor, '', '1', 0, 'pass 1, fail 0, unchecked 0; runs 2; late 1', 'the anchor warning of a budget that ran out: the same'),
+        @('twice', 9, $late, '', '1', 0, 'pass 0, fail 0, unchecked 1; runs 2; late 2', 'a second timeout on a hosted runner: UNCHECKED, never green'),
+        @('local', 9, $late, '', '', 0, 'pass 0, fail 1, unchecked 0; runs 2; late 2', 'a second timeout anywhere else: red'),
+        @('many', 1, $late, '', '1', $slowMax, "pass 0, fail 1, unchecked 0; runs 1; late $($slowMax + 1)", "a timeout after $slowMax others: red on a hosted runner too, with no second run"),
+        @('edge', 9, $late, '', '1', ($slowMax - 1), "pass 0, fail 1, unchecked 0; runs 2; late $($slowMax + 1)", 'a second timeout that is itself one too many: red on a hosted runner too'),
+        @('wrong', 0, $late, 'y', '1', 0, 'pass 0, fail 1, unchecked 0; runs 1; late 0', 'a wrong verdict without the warning: red at once'),
+        @('slow-wrong', 1, $late, 'y', '1', 0, 'pass 0, fail 1, unchecked 0; runs 2; late 1', 'a wrong verdict in the second run: red')
+    )
+    $got = @()
+    try { foreach ($c in $cases) { $got += [string](& $row $c[0] $c[1] $c[2] $c[3] $c[4] $c[5]) } }
+    finally { $env:TRACKSTEWARD_SKIP_TIMING, $script:slowRuns, $script:passed, $script:failed, $script:skipped = $keep }
+    for ($n = 0; $n -lt $cases.Count; $n++) { Report ($got[$n] -ceq $cases[$n][6]) "G16-$($n + 1) $($cases[$n][7])" "got '$($got[$n])', want '$($cases[$n][6])'" }
 }
 
 # ===========================================================================
