@@ -51,6 +51,9 @@
   a base with one is not checked, nor taken as `-Base` by `repo-snapshot.ps1`. `merge-verify.ps1` reads origin's default
   branch whole, also with a no-break space at its end. In printed text a tab stays a tab, and a soft hyphen and format
   characters above U+FFFF are spelled out too.
+- **A moved submodule is always a changed file** for `slot-check.ps1` and `repo-snapshot.ps1`. Where `.gitmodules` or
+  the config tells git to ignore a submodule, git left it out of the list, so a pull request that moved it outside its
+  scope read as READY. The command the skill gives for a check by hand lists it too.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **The guard's tests tell a slow machine from a wrong guard.** A case in which the guard ran out of its time budget
   runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six

@@ -497,7 +497,7 @@ window and the coordinator, at once, and stops until answered.
    - `git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/pull/<n>/head:refs/coordinate/pr/<n>`
      (main by its full name: with a narrowed `remote.origin.fetch`, a plain `git fetch origin main`
      leaves `origin/main` old), then the full file list from git, since gh's `files` field stops at 100:
-     `git -c core.quotePath=false diff --name-only --no-renames refs/remotes/origin/main...refs/coordinate/pr/<n>`
+     `git -c core.quotePath=false diff --name-only --no-renames --ignore-submodules=none refs/remotes/origin/main...refs/coordinate/pr/<n>`
    - `git merge-base --is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>`: exit code 0 means the PR
      contains the current main, so CI on this head ran against what it merges into (with no CI,
      the track's report is the only evidence its suites ran).

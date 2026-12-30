@@ -1308,7 +1308,8 @@ function ConvertFrom-CoordGitPath([string]$Shown) {
 # Files changed on $Head since its merge base with $Base. --no-renames lists a
 # rename as a deletion plus an addition, so a move out of a foreign path
 # cannot hide behind its new name. Local git, so gh's 100-file cap on `files`
-# does not apply. Returns { Ok; Files; Error }.
+# does not apply. --ignore-submodules=none lists a moved submodule also when
+# .gitmodules or the config tells git to ignore it. Returns { Ok; Files; Error }.
 # No -z: PowerShell takes a carriage return in git's output for a line end, so
 # a name holding one would come back changed. Without it git writes such a name
 # in quotes with C escapes, one per line, and ConvertFrom-CoordGitPath reads it
@@ -1319,7 +1320,7 @@ function ConvertFrom-CoordGitPath([string]$Shown) {
 # otherwise win the name lookup.
 function Get-CoordChangedFiles {
     param([string]$Repo, [string]$Base, [string]$Head)
-    $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'diff', '--name-status', '--no-renames', "$Base...$Head")
+    $r = Invoke-CoordGit $Repo @('-c', 'core.quotepath=off', 'diff', '--name-status', '--no-renames', '--ignore-submodules=none', "$Base...$Head")
     if ($r.Code -ne 0) { return [pscustomobject]@{ Ok = $false; Files = @(); Error = "git diff $Base...$Head failed (exit $($r.Code))" } }
     $files = New-Object System.Collections.Generic.List[string]
     foreach ($line in $r.Out) {

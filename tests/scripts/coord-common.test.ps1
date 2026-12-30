@@ -341,6 +341,12 @@ $bomSha = New-CoordOddNameCommit $fx 'bom' $bomDir 'evil.md'
 Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
 $cfBom = Get-CoordChangedFiles $fx.Launch 'refs/remotes/origin/main' $bomSha
 Assert-Coord 'C4 a byte order mark at the start of the first name is kept' ($cfBom.Ok -and $cfBom.Files.Count -eq 1 -and [string]::Equals($cfBom.Files[0], "$bomDir/evil.md", 'Ordinal')) (Format-CoordShown ($cfBom.Files -join '|'))
+# A moved submodule is listed whoever tells git to ignore it.
+foreach ($by in $coordSubmoduleIgnored) {
+    $fxSub = New-CoordSubmoduleFixture $root "c4-sub-$by" $by
+    $cfSub = Get-CoordChangedFiles $fxSub.Launch 'refs/remotes/origin/main' $fxSub.Bump
+    Assert-Coord "C4 a moved submodule is listed (ignored by: $by)" ($cfSub.Ok -and (($cfSub.Files | Sort-Object) -join ',') -ceq 'in.txt,sub') "$($cfSub.Error) $($cfSub.Files -join ',')"
+}
 $a = New-CoordBranch $fx 'conf-a' -Write @{ 'src/app.txt' = "line1`nA`nline3`n" }
 $null = Merge-CoordIntoMain $fx $a
 $b = New-CoordBranch $fx 'conf-b' -Write @{ 'src/app.txt' = "line1`nB`nline3`n"; 'docs/b.md' = "b`n" } -From "$a~1"
