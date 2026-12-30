@@ -53,7 +53,7 @@
   characters above U+FFFF are spelled out too.
 - **A moved submodule is always a changed file** for `slot-check.ps1` and `repo-snapshot.ps1`. Where `.gitmodules` or
   the config tells git to ignore a submodule, git left it out of the list, so a pull request that moved it outside its
-  scope read as READY.
+  scope read as READY. The command the skill gives for a check by hand lists it too.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **Known limits.**
   - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
