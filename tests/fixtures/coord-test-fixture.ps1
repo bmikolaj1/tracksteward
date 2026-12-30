@@ -132,6 +132,42 @@ function New-CoordOddNameCommit {
     return $sha
 }
 
+# A commit on top of $From that points the submodule at $Path (a name at the top) to the commit $Target, and
+# writes the top-level text files in $Write. Built by git mktree, so no submodule has to be cloned. Pushes it to
+# $Branch and returns its sha.
+function New-CoordSubmoduleCommit {
+    param($Fx, [string]$Branch, [string]$From, [string]$Path, [string]$Target, [hashtable]$Write = @{})
+    $new = @("160000 commit $Target`t$Path")
+    foreach ($k in $Write.Keys) {
+        $file = Join-Path $Fx.Base "$Branch.txt"
+        [System.IO.File]::WriteAllText($file, $Write[$k], $coordUtf8)
+        $new += "100644 blob $(Get-CoordGitOut $Fx.Work @('hash-object', '-w', '--no-filters', $file))`t$k"
+    }
+    $names = @(@($Path) + @($Write.Keys))
+    $top = @((Get-CoordGitOut $Fx.Work @('ls-tree', $From)) -split "`n" | Where-Object { $names -cnotcontains ($_ -split "`t", 2)[1] })
+    $sha = Get-CoordGitOut $Fx.Work @('commit-tree', (New-CoordTree $Fx $Branch ($top + $new)), '-p', $From, '-m', 'submodule')
+    Invoke-HookTestGit $Fx.Work @('push', '--quiet', '--force', 'origin', "${sha}:refs/heads/$Branch")
+    return $sha
+}
+
+# A fixture whose main holds the submodule `sub` and a branch `bump` that moves it to another commit and adds
+# in.txt. $Ignored says who tells git to ignore the submodule: 'nobody', 'gitmodules' (the .gitmodules file on
+# main), 'submodule-config' or 'diff-config' (the config of Launch). The head of `bump` is added as Bump.
+function New-CoordSubmoduleFixture {
+    param([string]$Root, [string]$Name, [string]$Ignored)
+    $f = New-CoordFixture $Root $Name
+    $mods = "[submodule `"sub`"]`n`tpath = sub`n`turl = ../sub.git`n"
+    if ($Ignored -ceq 'gitmodules') { $mods += "`tignore = all`n" }
+    $base = New-CoordSubmoduleCommit $f 'main' (Get-CoordGitOut $f.Work @('rev-parse', 'origin/main')) 'sub' ('1' * 40) @{ '.gitmodules' = $mods }
+    $bump = New-CoordSubmoduleCommit $f 'bump' $base 'sub' ('2' * 40) @{ 'in.txt' = "in`n" }
+    Invoke-HookTestGit $f.Launch @('fetch', '--quiet', 'origin')
+    Invoke-HookTestGit $f.Launch @('merge', '--quiet', '--ff-only', 'origin/main')
+    if ($Ignored -ceq 'submodule-config') { Invoke-HookTestGit $f.Launch @('config', 'submodule.sub.ignore', 'all') }
+    if ($Ignored -ceq 'diff-config') { Invoke-HookTestGit $f.Launch @('config', 'diff.ignoreSubmodules', 'all') }
+    return ($f | Add-Member -NotePropertyName Bump -NotePropertyValue $bump -PassThru)
+}
+$coordSubmoduleIgnored = @('nobody', 'gitmodules', 'submodule-config', 'diff-config')
+
 # Writes one tree object from `git ls-tree` style entries; returns its sha.
 function New-CoordTree {
     param($Fx, [string]$Branch, [string[]]$Entries)
