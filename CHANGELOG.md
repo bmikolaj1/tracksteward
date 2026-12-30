@@ -52,7 +52,12 @@
   branch whole, also with a no-break space at its end. In printed text a tab stays a tab, and a soft hyphen and format
   characters above U+FFFF are spelled out too.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
+- **The guard's tests tell a slow machine from a wrong guard.** A case in which the guard ran out of its time budget
+  runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six
+  such runs in one suite run are red everywhere. Any other wrong verdict is red at once, as before.
 - **Known limits.**
+  - On a GitHub runner, up to three cases in which the guard always runs out of time read UNCHECKED, and a wait for a
+    network host is noticed only from 8.5 seconds on, not 3.4. A local run shows both red.
   - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
     READY)" leaves it open. `skills/coordinate/SKILL.md` has the forms that are read right.
   - `gh pr view` lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
