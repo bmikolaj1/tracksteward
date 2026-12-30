@@ -66,10 +66,14 @@
 #       does not exist is still skipped; the ledger index itself denied (Q61, icacls deny on the file and
 #       its folder) is COULD NOT CHECK too, not "no index"
 #       F40 a character that cannot be seen in a branch name is spelled out when printed; git gets the real name
+#   P30 a base that only looks like main is not main; a branch held by a rebase or a bisect, and origin's default
+#       branch, are read whole; an ignored folder or file that only looks like a build cache or a generated file is not
+#       disposable; a live row protects a branch whose white space at the end its cell lost; a name with a double quote
+#       is KEEP; F37g a worktree switched to a look-alike branch is FAILED
 #   NOT covered: -Apply refused off Windows (exit 2); an 8.3 short-name path; a FILE change caught by the
 #       content re-read right before `git worktree remove` (not staged: the F37 shim changes branch, HEAD
-#       or lock only); rebase-apply/head-name and
-#       BISECT_START (read like head-name, not staged); a failed for-each-ref or
+#       or lock only); rebase-apply/head-name
+#       (read like head-name, not staged); a failed for-each-ref or
 #       worktree list; gh
 #       missing; a cwd on a subst or mapped drive; F37: the worktree list unreadable at the
 #       apply re-read, or the entry gone (untested, fail closed); F39: the by-name fetch of the
@@ -729,6 +733,9 @@ function Test-F37Case([string]$Tag, [string]$ShimArgs, [string]$Why, [scriptbloc
 Test-F37Case 'a' 'checkout --quiet f37same' 'it is on branch f37same now, not f37a' { param($b) Invoke-HookTestGit $fx5.Launch @('branch', '--quiet', 'f37same', $b) }
 # b: still on the branch, but its HEAD moved (a commit made since the scan).
 Test-F37Case 'b' '-c user.name=t -c user.email=t@t commit --quiet --allow-empty -m moved' 'its HEAD moved from [0-9a-f]{12} to [0-9a-f]{12}'
+# g: switched to a branch whose name differs only by an invisible character. Its name reaches the ASCII shim through
+# the environment.
+Test-F37Case 'g' "checkout --quiet f37g$([char]0x200D)" 'it is on branch f37g<U\+200D> now, not f37g' { param($b) Invoke-HookTestGit $fx5.Launch @('branch', '--quiet', "f37g$([char]0x200D)", $b) }
 # d: detached at the same commit. e: locked.
 Test-F37Case 'd' 'checkout --quiet --detach' 'it is detached now'
 Test-F37Case 'e' 'worktree lock --reason prune-test .' 'it is locked now'
@@ -821,6 +828,78 @@ else {
     Assert-HasNot 'F38 nothing SAFE' $r '(?m): SAFE'
     Assert-Coord 'F38 the ACL was restored' ([System.IO.File]::Exists($idx8File)) 'deny ACE still in place'
 }
+
+# ---- P30: names that differ only by an invisible character, or lose one ------------------
+Write-Host "(P30) names git or PowerShell would read as another name"
+Set-PruneLedger @()
+$zwj = [string][char]0x200D
+$nbsp = [string][char]0xA0
+$fx11 = New-CoordFixture $root 'fx11'
+$t9 = @{}
+foreach ($b in 'stk9', 'plain9', 'bis9', 'dir9', 'old9', 'live9') { $t9[$b] = New-CoordBranch $fx11 $b -Write @{ "docs/$b.md" = "$b`n" } }
+$t9['reb9'] = New-CoordBranch $fx11 "reb9$nbsp" -Write @{ 'docs/reb9.md' = "r`n" }
+Invoke-HookTestGit $fx11.Launch @('fetch', '--quiet', 'origin')
+foreach ($b in 'stk9', 'plain9', 'dir9') { Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', $b, "origin/$b") }
+Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', "reb9$nbsp", $t9['reb9'])
+$bisName = [string][char]0xFEFF + 'bis9'
+Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', $bisName, $t9['bis9'])
+Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', "old9$zwj", $t9['old9'])
+Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', "live9$nbsp", $t9['live9'])
+Set-PruneLedger @("| L9 | $($fx11.Launch) | s | | live9$nbsp | ** | | RUNNING |")
+# A branch with a double quote: no file on Windows can hold the ref, a packed one can.
+$gd9 = Get-CoordGitOut $fx11.Launch @('rev-parse', '--absolute-git-dir')
+# The stand-in zzq9 keeps the file sorted, as its header says it is.
+Invoke-HookTestGit $fx11.Launch @('branch', '--quiet', 'zzq9', $t9['plain9'])
+Invoke-HookTestGit $fx11.Launch @('pack-refs', '--all')
+$packed9 = Join-Path $gd9 'packed-refs'
+[System.IO.File]::WriteAllText($packed9, [System.IO.File]::ReadAllText($packed9, $coordUtf8).Replace(' refs/heads/zzq9', ' refs/heads/z"q9'), $coordUtf8)
+# Two detached worktrees, one mid-rebase and one mid-bisect.
+foreach ($pair in @(@('wtRb9', 'rebase-merge/head-name', "refs/heads/reb9$nbsp`n"), @('wtBs9', 'BISECT_START', "$bisName`n"))) {
+    $p9 = Join-Path $fx11.Base $pair[0]
+    Invoke-HookTestGit $fx11.Launch @('worktree', 'add', '--quiet', '--detach', $p9, 'origin/main')
+    Set-CoordFile (Get-CoordGitOut $p9 @('rev-parse', '--absolute-git-dir')) $pair[1] $pair[2]
+}
+# A worktree on old9 with a bisect of its look-alike that was never reset.
+$wtOl9 = Join-Path $fx11.Base 'wtOl9'
+Invoke-HookTestGit $fx11.Launch @('worktree', 'add', '--quiet', '-b', 'old9', $wtOl9, 'origin/main')
+Set-CoordFile (Get-CoordGitOut $wtOl9 @('rev-parse', '--absolute-git-dir')) 'BISECT_START' "old9$zwj`n"
+# Ignored files whose names only look like a build cache or a generated file.
+Invoke-HookTestGit $fx11.Launch @('config', 'core.quotepath', 'false')
+[System.IO.File]::AppendAllText((Join-Path $gd9 'info/exclude'), "build*/`n.flutter-plugins*`nGeneratedPluginRegistrant.java*`n", $coordUtf8)
+$wtD9 = Join-Path $fx11.Base 'wtD9'
+Invoke-HookTestGit $fx11.Launch @('worktree', 'add', '--quiet', $wtD9, 'dir9')
+foreach ($f9 in "build$zwj/notes.txt", ".flutter-plugins$zwj", "android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java$zwj") { Set-CoordFile $wtD9 $f9 "mine`n" }
+$rules11 = @((New-CoordRule '--state open ' '[]'),
+    (New-CoordRule '--head stk9 ' (ConvertTo-J @((New-Merged 81 $t9['stk9'] $false "main$zwj")))),
+    (New-CoordRule '--head plain9 ' (ConvertTo-J @((New-Merged 82 $t9['plain9'])))),
+    (New-CoordRule '--head \S*bis9 ' (ConvertTo-J @((New-Merged 83 $t9['bis9'])))),
+    (New-CoordRule '--head \S*reb9' (ConvertTo-J @((New-Merged 84 $t9['reb9'])))),
+    (New-CoordRule '--head dir9 ' (ConvertTo-J @((New-Merged 85 $t9['dir9'])))),
+    (New-CoordRule '--head old9\S ' (ConvertTo-J @((New-Merged 88 $t9['old9'])))),
+    (New-CoordRule '--head \S*live9' (ConvertTo-J @((New-Merged 89 $t9['live9'])))),
+    (New-CoordRule '--head z.?q9 ' (ConvertTo-J @((New-Merged 86 $t9['plain9'])))),
+    (New-CoordRule '.' '[]'))
+$r = Invoke-Prune -Repos $fx11.Launch -Rules $rules11
+Assert-Has 'P30 control: a plain merged branch is SAFE' $r ((Br 'plain9') + 'SAFE')
+Assert-Has 'P30 merged into a base that only looks like main: KEEP' $r ((Br 'stk9') + "KEEP merged PR #81 went into 'main<U\+200D>'")
+Assert-Has 'P30 and so is its remote' $r ((Rb 'stk9') + 'KEEP merged PR #81')
+# [^@]+ stands for the no-break space: how this console decodes it depends on its code page.
+Assert-Coord 'P30 a branch mid-rebase with a no-break space at its end is held' ($r.Out -match '(?m)^branch reb9[^\r\n@]+ @[0-9a-f]{12}: KEEP held by worktree .*wtRb9') $r.Out
+Assert-Coord 'P30 a branch mid-bisect with a byte order mark at its start is held' ($r.Out -match '(?m)^branch \S*bis9 @[0-9a-f]{12}: KEEP held by worktree .*wtBs9') $r.Out
+Assert-Has 'P30 an ignored folder that only looks like build is not disposable' $r ((Wt $wtD9) + 'KEEP ignored file\(s\) not disposable: .*build<U\+200D>/')
+Assert-Has 'P30 nor a file that only looks like .flutter-plugins' $r ((Wt $wtD9) + 'KEEP ignored file\(s\) not disposable: .*\.flutter-plugins<U\+200D>')
+Assert-Has 'P30 nor one that only looks like the generated plugin registrant' $r ((Wt $wtD9) + 'KEEP ignored file\(s\) not disposable: .*android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant\.java<U\+200D>')
+Assert-Has 'P30 a branch in a bisect is held also by a worktree on its look-alike' $r ((Br 'old9<U+200D>') + 'KEEP held by worktree .*wtOl9')
+Assert-Coord 'P30 a live row protects a branch with a no-break space at its end' ($r.Out -match "(?m)^branch live9[^\r\n@]+ @[0-9a-f]{12}: KEEP live ledger row 'L9' branch") $r.Out
+Assert-Has 'P30 a name with a double quote is KEEP' $r ((Br 'z"q9') + 'KEEP a name with a double quote')
+
+# origin's default branch with a no-break space at its end, beside one without it.
+$fx12 = New-CoordFixture $root 'fx12'
+$t12 = New-CoordBranch $fx12 "dev$nbsp" -Write @{ 'docs/dev.md' = "d`n" }
+Invoke-HookTestGit $fx12.Work @('push', '--quiet', 'origin', 'refs/remotes/origin/main:refs/heads/dev')
+Invoke-HookTestGit $fx12.Origin @('symbolic-ref', 'HEAD', "refs/heads/dev$nbsp")
+$r = Invoke-Prune -Repos $fx12.Launch -Rules @((New-CoordRule '--state open ' '[]'), (New-CoordRule '--head dev' (ConvertTo-J @((New-Merged 87 $t12 $false 'dev')))), (New-CoordRule '.' '[]'))
+Assert-Coord 'P30 origin''s default branch is read whole, so it is KEEP' ($r.Out -match "(?m)^remote origin/dev[^\r\n@]+ @[0-9a-f]{12}: KEEP origin's default branch") $r.Out
 
 if (Test-Path -LiteralPath (Join-Path $wtJ 'build\link')) { Remove-CoordJunction (Join-Path $wtJ 'build\link') }
 if (Test-Path -LiteralPath (Join-Path $fx.Base 'jdir')) { Remove-CoordJunction (Join-Path $fx.Base 'jdir') }

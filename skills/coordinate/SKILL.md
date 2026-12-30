@@ -266,7 +266,7 @@ worktree, never a linked one, so every session finds the same file. Gitignore th
      ledger row naming it as its Branch (a row counts unless its Repo cell is the path of another
      repo's checkout or the folder name of another repo scanned in the same run), no KEEP worktree holding it (the main checkout, and a worktree mid-rebase or mid-bisect,
      included; for an origin branch, also one tracking it), and no other local branch of its name in
-     another case. `main`, `master` and origin's default branch are never SAFE.
+     another case. `main`, `master`, origin's default branch and a name with a double quote are never SAFE.
    - A **worktree** is SAFE only when it is not the main checkout, unlocked, on a SAFE branch, clean
      (no assume-unchanged or skip-worktree file either), with no session cwd or live ledger row's Cwd
      inside it, no junction or symlink on its path or in its tree, and no ignored file beyond build

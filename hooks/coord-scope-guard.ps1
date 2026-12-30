@@ -488,7 +488,8 @@ function Get-CsgNearestDir([string]$Full) {
 
 # ---------------------------------------------------------------------------
 # Working tree of a folder: { State = none | unresolved | failed | ok; Root;
-# Main; Branch ('' = detached); Linked; Prefix (the folder below Root,
+# Main; Branch ('' = detached); BranchExact (the same, white space at its ends
+# kept); Linked; Prefix (the folder below Root,
 # '/'-separated, ending in '/', or ''); Why (the git failure, for 'failed'; a
 # whole phrase, for 'unresolved': git answered but no main checkout is known, as
 # in a worktree of a bare or --separate-git-dir repository) }.
@@ -498,7 +499,7 @@ function Get-CsgNearestDir([string]$Full) {
 function Get-CsgTreeInfo([string]$Dir) {
     $key = $Dir.ToLowerInvariant()
     if ($script:csgInfoCache.ContainsKey($key)) { return $script:csgInfoCache[$key] }
-    $info = [pscustomobject]@{ State = 'none'; Root = $null; Main = $null; Branch = ''; Linked = $false; Prefix = ''; Why = $null }
+    $info = [pscustomobject]@{ State = 'none'; Root = $null; Main = $null; Branch = ''; BranchExact = ''; Linked = $false; Prefix = ''; Why = $null }
     $script:csgInfoCache[$key] = $info
     if (-not (Test-CsgUnderGit $Dir)) { return $info }
     $script:csgGitFail = $null
@@ -538,7 +539,7 @@ function Get-CsgTreeInfo([string]$Dir) {
             }
             if (-not $found -and (Test-CsgSame $cur $root)) {
                 if ($line.StartsWith('branch ')) {
-                    $branch = $line.Substring(7).Trim()
+                    $branch = $line.Substring(7).TrimEnd("`r", "`n")
                     if ($branch.StartsWith('refs/heads/')) { $branch = $branch.Substring(11) }
                     $found = $true
                 }
@@ -557,11 +558,12 @@ function Get-CsgTreeInfo([string]$Dir) {
             return $info
         }
         $branch = ''
-        if ($bc.Out.Count -gt 0) { $branch = $bc.Out[0].Trim() }
+        if ($bc.Out.Count -gt 0) { $branch = $bc.Out[0].TrimEnd("`r", "`n") }
     }
     $info.Main = ConvertTo-CsgFull $main
     $info.Root = $root
-    $info.Branch = $branch
+    $info.Branch = $branch.Trim()
+    $info.BranchExact = $branch
     $info.Linked = -not (Test-CsgSame $root $info.Main)
     $info.Prefix = $prefix
     $info.State = 'ok'
@@ -929,15 +931,18 @@ function Get-CsgAnchors {
 }
 
 # Live rows an anchor's tree binds: by repo and branch; failing that, for a
-# linked worktree, by Cwd. Returns { Rows; ByCwd }.
+# linked worktree, by Cwd; failing that, by a branch name that differs only by an
+# invisible character (what -ceq ignores) or white space at its ends, so that such a
+# session is not left unguarded. Returns { Rows; ByCwd }.
 function Find-CsgRowsFor($Info, $Rows) {
-    $byBranch = @($Rows | Where-Object { $_.Live -and (Test-CsgSame $_.Repo $Info.Main) -and $Info.Branch -and $_.Branch -ceq $Info.Branch })
+    $alike = @($Rows | Where-Object { $_.Live -and (Test-CsgSame $_.Repo $Info.Main) -and $Info.Branch -and $_.Branch -ceq $Info.Branch })
+    $byBranch = @($alike | Where-Object { [string]::Equals($_.Branch, $Info.BranchExact, 'Ordinal') })
     if ($byBranch.Count -gt 0) { return [pscustomobject]@{ Rows = $byBranch; ByCwd = $false } }
     if ($Info.Linked) {
         $byCwd = @($Rows | Where-Object { $_.Live -and (Test-CsgSame $_.Cwd $Info.Root) })
-        return [pscustomobject]@{ Rows = $byCwd; ByCwd = $true }
+        if ($byCwd.Count -gt 0) { return [pscustomobject]@{ Rows = $byCwd; ByCwd = $true } }
     }
-    return [pscustomobject]@{ Rows = @(); ByCwd = $false }
+    return [pscustomobject]@{ Rows = $alike; ByCwd = $false }
 }
 
 # { Bound (entries { Row; Anchors }, in anchor order); Ambiguous ($null or two
@@ -955,7 +960,8 @@ function Find-CsgBinding($Anchors, $Rows) {
         $hit = $hits[0]
         if ($f.ByCwd) {
             $on = 'detached HEAD'
-            if ($i.Branch) { $on = $i.Branch }
+            # A zero-width character is spelled out, or the two names could read the same (a no-break space prints as it is).
+            if ($i.Branch) { $on = Format-CoordShown $i.BranchExact }
             $notes.Add($i.Root + ' is on ' + $on + ", not track " + $hit.Track + "'s branch " + $hit.Branch + '; guarding by its Cwd')
         }
         $entry = $null
@@ -1132,10 +1138,12 @@ function Test-CsgTarget($Bound, $TodayRows, $Token) {
     $note = ''
     if (-not $rule) {
         # Another tree: only a second live row with the same token naming its
-        # repo and branch, in a usable ledger; two such rows are ambiguity.
+        # repo and branch, in a usable ledger; two such rows are ambiguity. Such a row
+        # GRANTS a write, so the name must be the same to the last character: -ceq
+        # takes two that differ only by an invisible character for one.
         $cands = New-Object System.Collections.Generic.List[object]
         foreach ($x in @($TodayRows)) {
-            if ($x.Live -and (Test-CsgSame $x.Repo $t.Main) -and $t.Branch -and $x.Branch -ceq $t.Branch) {
+            if ($x.Live -and (Test-CsgSame $x.Repo $t.Main) -and $t.BranchExact -and [string]::Equals($x.Branch, $t.BranchExact, 'Ordinal')) {
                 if (Test-CsgLedgerUsable $x.Rec) { $cands.Add($x) }
             }
         }

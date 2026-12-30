@@ -36,8 +36,10 @@
 #   C3  check rollup: CheckRun and StatusContext shapes, pending and failing
 #       states, an item of unknown shape fails, and so does a null item
 #   C3b text other people wrote is printed on one line (Format-CoordShown)
-#   C4  changed files: a rename lists both paths; a bad ref is not "no files"
-#   C5  conflict preview: clean, conflicted paths, failed (bad ref)
+#   C4  changed files: a rename lists both paths; a bad ref is not "no files";
+#       a moved submodule is listed also when git is told to ignore it
+#   C5  conflict preview: clean, conflicted paths, failed (bad ref); two paths
+#       that differ only by case or an invisible character are two
 #   C6  ledger Repo cell -> repo: full path (trailing separator, case), unique
 #       leaf, shared leaf -> ambiguous, no match
 #   C7  the real ledger-template.md parses (no rows), and a row added under its
@@ -375,6 +377,17 @@ $two = New-CoordBranch $fx 'two-b' -Write (New-TwoFiles "B`n") -From $from
 Invoke-HookTestGit $fx.Launch @('fetch', '--quiet', 'origin')
 $p = Get-CoordConflictPreview $fx.Launch 'refs/remotes/origin/main' $two
 Assert-Coord 'C5 two names that differ only by an invisible character are two conflicts' ($p.State -eq 'conflicts' -and $p.Files.Count -eq 2) "$($p.State) $(Format-CoordShown ($p.Files -join '|'))"
+# Two names that differ only by case, built without a working tree: Windows cannot hold both.
+function New-CaseCommit([string]$Text, [string[]]$Parent) {
+    $file = Join-Path $fx.Base 'case.txt'
+    [System.IO.File]::WriteAllText($file, $Text, $coordUtf8)
+    $blob = Get-CoordGitOut $fx.Work @('hash-object', '-w', '--no-filters', $file)
+    $tree = New-CoordTree $fx 'case' @("100644 blob $blob`tTwo.md", "100644 blob $blob`ttwo.md")
+    return (Get-CoordGitOut $fx.Work (@('commit-tree', $tree, '-m', 'case') + $Parent))
+}
+$caseBase = New-CaseCommit "1`n" @()
+$p = Get-CoordConflictPreview $fx.Work (New-CaseCommit "A`n" @('-p', $caseBase)) (New-CaseCommit "B`n" @('-p', $caseBase))
+Assert-Coord 'C5 two names that differ only by case are two conflicts' ($p.State -eq 'conflicts' -and $p.Files.Count -eq 2) "$($p.State) $($p.Files -join '|')"
 
 Write-Host "(C6) ledger Repo cell -> repo"
 $repos = @('C:\src\alpha', 'C:\src\beta', 'D:\Other\beta', 'C:\src\tools')

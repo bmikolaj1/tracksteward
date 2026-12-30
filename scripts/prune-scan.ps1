@@ -10,6 +10,7 @@
 #
 # Branch (refs/heads/<b>, and refs/remotes/origin/<b> after `git fetch --prune`, with origin's default
 # branch also fetched by name so a narrowed remote.origin.fetch cannot leave it stale), SAFE only when:
+#   - its name holds no double quote (Windows PowerShell 5.1 would hand gh and git another name);
 #   - it is not main, master or HEAD (any case) or origin's default branch (read from
 #     origin with `ls-remote --symref`, as merge-verify.ps1 does; unknown -> every branch KEEP);
 #   - no live ledger row (Status not led by MERGED/DONE) names it as its Branch (any case),
@@ -387,9 +388,10 @@ foreach ($repo in $Repos) {
     if ($f.Code -ne 0) { $couldNot.Add("$main (git fetch failed, exit $($f.Code))"); continue }
     Write-Line "== $main"
 
+    # The whole name, white space at its end too.
     $defaultBranch = ''
     $sym = Invoke-CoordGit $main @('ls-remote', '--symref', 'origin', 'HEAD')
-    if ($sym.Code -eq 0) { foreach ($line in $sym.Out) { if ($line -match '^ref: refs/heads/(\S+)\s+HEAD$') { $defaultBranch = $Matches[1] } } }
+    if ($sym.Code -eq 0) { foreach ($line in $sym.Out) { if ($line -cmatch '\Aref: refs/heads/([^\t]+)\tHEAD\z') { $defaultBranch = $Matches[1] } } }
     # `fetch --prune origin` follows remote.origin.fetch, which a narrowed refspec makes skip the default
     # branch: fetch it by name, so the containment check reads origin's real tip, not a stale one.
     if ($defaultBranch) {
@@ -425,10 +427,13 @@ foreach ($repo in $Repos) {
     $mergedCache = New-OrdinalTable
     $openCache = New-OrdinalTable
     function Get-BranchVerdict([string]$Name, [string]$Tip) {
+        # Windows PowerShell 5.1 hands gh and git a name without its double quote: another branch.
+        if ($Name.Contains('"')) { return (New-Verdict $false 'a name with a double quote is not handed to gh or git') }
         if (@('main', 'master', 'HEAD') -contains $Name) { return (New-Verdict $false 'protected name (main/master)') }
         if (-not $defaultBranch) { return (New-Verdict $false "origin's default branch unknown (ls-remote --symref named none)") }
         if ([string]::Equals($Name, $defaultBranch, [System.StringComparison]::OrdinalIgnoreCase)) { return (New-Verdict $false "origin's default branch") }
-        if ($liveBranch.ContainsKey($Name)) { return (New-Verdict $false "live ledger row '$($liveBranch[$Name])' branch") }
+        # Trimmed too: a ledger cell has lost white space (a no-break space is one) at its ends.
+        foreach ($n in $Name, $Name.Trim()) { if ($liveBranch.ContainsKey($n)) { return (New-Verdict $false "live ledger row '$($liveBranch[$n])' branch") } }
         if (-not $mergedCache.ContainsKey($Name)) { $mergedCache[$Name] = Get-GhPrList $originUrl @('--state', 'merged', '--head', $Name) -Merged }
         $m = $mergedCache[$Name]
         if (-not $m.Ok) { return (New-Verdict $false "unknown ($($m.Why) on the merged-PR list)") }
@@ -445,7 +450,8 @@ foreach ($repo in $Repos) {
             return (New-Verdict $false 'no merged PR at this tip')
         }
         $pr = $hit[0]
-        if ([string]$pr.baseRefName -cne $defaultBranch) {
+        # Ordinal: -cne takes two names that differ only by an invisible character for one.
+        if (-not [string]::Equals([string]$pr.baseRefName, $defaultBranch, 'Ordinal')) {
             $inDefault = (Invoke-CoordGit $main @('merge-base', '--is-ancestor', $Tip, "refs/remotes/origin/$defaultBranch")).Code -eq 0
             if (-not $inDefault) { return (New-Verdict $false "merged PR #$($pr.number) went into '$($pr.baseRefName)', and the tip is not on origin/$defaultBranch") }
         }
@@ -515,13 +521,14 @@ foreach ($repo in $Repos) {
             $fp = Join-Path $dir $rel
             if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { continue }
             $lines = @()
-            try { $lines = @([System.IO.File]::ReadAllLines($fp) | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } catch { if (-not $holdUnknown) { $holdUnknown = "$fp could not be read" } }
+            # Each name whole: ReadAllLines drops a byte order mark at the start, Trim white space at the end.
+            try { $lines = @([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($fp)) -split '\r?\n' | Where-Object { $_ }) } catch { if (-not $holdUnknown) { $holdUnknown = "$fp could not be read" } }
             foreach ($ln in $lines) {
                 if ($ln -match '^refs/heads/(.+)$') { $names += $Matches[1] }
                 elseif ($rel -ne 'rebase-merge/update-refs') { $names += $ln }   # update-refs: the other lines are object ids
             }
         }
-        $w.Holds = @($names | Where-Object { $_ -and $_ -cne $w.Branch })
+        $w.Holds = @($names | Where-Object { $_ -and -not [string]::Equals($_, $w.Branch, 'Ordinal') })
     }
     # Every worktree on each branch (git worktree add -f puts two on one branch; a rebase holds one too).
     # Case-insensitive, like the refs on a Windows disk: a worktree on Feat holds feat too.
@@ -541,9 +548,10 @@ foreach ($repo in $Repos) {
     function Test-Disposable([string]$Wt, [string]$Rel) {
         $p = $Rel.Trim('"').TrimEnd('/')
         $segs = $p.Split('/')
-        foreach ($s in $segs) { if ($disposableDirs -ccontains $s) { return $true } }
-        if ($disposableFiles -ccontains $segs[-1]) { return $true }
-        if (-not $Rel.Trim('"').EndsWith('/') -and $disposablePaths -ccontains $p) {
+        # IndexOf compares ordinally; -ccontains takes a name that differs only by an invisible character for the same.
+        foreach ($s in $segs) { if ([Array]::IndexOf($disposableDirs, $s) -ge 0) { return $true } }
+        if ([Array]::IndexOf($disposableFiles, $segs[-1]) -ge 0) { return $true }
+        if (-not $Rel.Trim('"').EndsWith('/') -and [Array]::IndexOf($disposablePaths, $p) -ge 0) {
             if ($p -cne 'android/local.properties') { return $true }
             # local.properties can carry hand-written lines (an API key, a signing path): disposable
             # only while every non-comment line is `key=value` for one of Flutter's own keys (the value is
@@ -619,7 +627,7 @@ foreach ($repo in $Repos) {
         if (-not $found) { return 'it is no longer in the worktree list' }
         if ($locked) { return 'it is locked now' }
         if ($detached -or -not $branch) { return 'it is detached now' }
-        if ($branch -cne $W.Branch) { return "it is on branch $branch now, not $($W.Branch)" }
+        if (-not [string]::Equals($branch, $W.Branch, 'Ordinal')) { return "it is on branch $branch now, not $($W.Branch)" }
         if ($head -cne $W.Head) { return "its HEAD moved from $(Get-Short $W.Head) to $(Get-Short $head)" }
         return $null
     }

@@ -748,6 +748,29 @@ Invoke-Group 'G1 binding' {
     $lo = New-LedgerRow 'A1-B' $repoB 'b1-branch' $wtB1 'lib/**' ($idp + 'abcdef12') 'running'
     $null = Use-Ledger -Rows @($up, $lo)
     Test-Allow 'G1-28 tokens equal ignoring case: the cross-repo write is allowed' (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtB1 'lib\x.ps1'))
+
+    # a tree whose branch differs from the second row's only by an invisible character, or by white space at its end
+    $null = Use-Ledger -Rows @((RowA1), $cross)
+    foreach ($odd in @(@('G1-29', 'a zero-width joiner', [char]0x200D), @('G1-30', 'a no-break space', [char]0xA0))) {
+        $wtOdd = Join-Path $root ('wt\' + $odd[0])
+        New-HookTestWorktree -Repo $repoB -Path $wtOdd -Branch ('b1-branch' + $odd[2])
+        [void][IO.Directory]::CreateDirectory((Join-Path $wtOdd 'lib'))
+        Test-Block ($odd[0] + ' a tree on b1-branch plus ' + $odd[1] + ': the row for b1-branch grants no write there') (Invoke-Edit -Cwd $wtA1 -Path (Join-Path $wtOdd 'lib\x.ps1')) @((Get-ScopeTail 'A1' $scopeA1))
+        Invoke-HookTestGit $repoB @('worktree', 'remove', '--force', $wtOdd)
+    }
+    # binding is not narrower than before: such a session is still guarded, by the row its branch looks like
+    $wtOdd = Join-Path $root 'wt\G1-31'
+    New-HookTestWorktree -Repo $repoA -Path $wtOdd -Branch ('a1-branch' + [char]0xA0)
+    Test-Block 'G1-31 a session on a1-branch plus a no-break space is still guarded by the row a1-branch' (Invoke-Edit -Cwd $wtOdd -Path (Join-Path $wtOdd 'other\x.txt')) @($stdScopeTail)
+    Invoke-HookTestGit $repoA @('worktree', 'remove', '--force', $wtOdd)
+    # the row of the session's own folder goes before a row its branch only looks like
+    $null = Use-Ledger -Rows @((RowA1), (RowA2))
+    Invoke-HookTestGit $wtA2 @('checkout', '--quiet', '-b', ('a1-branch' + [char]0x200D))
+    try {
+        Test-Block 'G1-32 A2 on a branch that looks like a1-branch: the scope of A1 grants nothing' (Invoke-Edit -Cwd $wtA2 -Path (Join-Path $wtA2 'docs\x.md')) @((Get-ScopeTail 'A2' 'src/a2/**'))
+        Test-Warn 'G1-33 and the Cwd warning spells out the character that cannot be seen' (Invoke-Edit -Cwd $wtA2 -Path (Join-Path $wtA2 'src\a2\x.ps1')) @(" is on a1-branch<U+200D>, not track A2's branch a2-branch; guarding by its Cwd")
+    }
+    finally { Invoke-HookTestGit $wtA2 @('checkout', '--quiet', 'a2-branch') }
 }
 
 # ===========================================================================
