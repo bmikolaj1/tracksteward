@@ -587,7 +587,7 @@ $fetchArgs = @(($fm.Groups[1].Value.Replace('<n>', '5') -split '\s+') | Select-O
 Invoke-HookTestGit $nfx.Launch (@('fetch', '--quiet') + @($fetchArgs | Select-Object -Skip 1))
 Assert-Coord 'S21 origin/main is the tip on origin after it' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/remotes/origin/main')) -ceq $nNew) "ran: git $($fetchArgs -join ' ')"
 $step2 = [regex]::Match($skillText, '(?s)\*\*Slot check\*\*.*?\*\*With the script\*\*').Value
-Assert-Coord 'S21 the hand check compares with the full ref it fetched' ($step2.Contains('--no-renames refs/remotes/origin/main...refs/coordinate/pr/<n>') -and $step2.Contains('--is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>')) $step2
+Assert-Coord 'S21 the hand check compares with the full ref it fetched, and lists an ignored submodule' ($step2.Contains('--no-renames --ignore-submodules=none refs/remotes/origin/main...refs/coordinate/pr/<n>') -and $step2.Contains('--is-ancestor refs/remotes/origin/main refs/coordinate/pr/<n>')) $step2
 Assert-Coord 'S21 the PR head is fetched too' ((Get-CoordGitOut $nfx.Launch @('rev-parse', 'refs/coordinate/pr/5')) -ceq $nHead)
 
 Write-Host "(F5) git below 2.38 is refused at the start"
