@@ -59,7 +59,7 @@
 # the call allows, with the git-failed warning when an unusual anchor's git
 # lookup failed. 2. A coordinator-checkout session (LIMITS) allows here, before
 # any ledger is checked, so it sees no refused, unreadable or malformed ledger
-# warning. 3. Each listed ledger's Tracks rows are read from files; a ledger
+# warning, except for a target in a linked worktree that no readable row binds. 3. Each listed ledger's Tracks rows are read from files; a ledger
 # whose path does not look canonical from file reads alone (not
 # <X>\.claude\coordination\<date>.md with <X>\.git a folder, a reparse point on
 # the way, a UNC or non-fixed drive), or whose read fails, gets the git checks
@@ -163,7 +163,8 @@
 # ledger is the coordinator's and is never bound (Coordinator, below); an edit
 # whose target lies in a track's worktree warns that this edit is NOT guarded
 # (not one inside a worktree-agent-* worktree nested under it: that tree has its
-# own root and branch, which no row names, so that edit is a silent allow).
+# own root and branch, which no row names, so that edit is a silent allow while
+# the ledgers can be read).
 # A session opened on any other main checkout (then EnterWorktree) is
 # guarded only from its first edit inside the worktree; a cd away before that
 # edit leaves it unbound. A stalled local
@@ -202,7 +203,9 @@
 # tree) allows silently, before any ledger is read. The warning needs the
 # ledger to read canonical by file (Test-CsgPureCanonical) and the target's
 # tree to be known, by file or, for a layout the files do not settle, by git (a git
-# failure there, or no main checkout named, warns); otherwise that edit allows silently. A
+# failure there, or no main checkout named, warns). When no row binds the target's
+# tree and one of those ledgers could not be read, the warning names that ledger and
+# the reason instead; otherwise that edit allows silently. A
 # coordinator running in a linked worktree, or with no anchor file, is not
 # recognized as the coordinator and can be bound by a cd into a track worktree
 # (the skill keeps the coordinator in the main checkout).
@@ -1276,8 +1279,10 @@ function Read-CsgIndexQuiet([string]$Path) {
 # linked worktree (its tree read by file, like the pre-binding; by git when the
 # files do not settle it) that a live row
 # binds by file reads (canonical-looking ledgers of today's index, else
-# yesterday's; no git check, no ledger warning), it warns that this edit is not
-# guarded. A target anywhere else returns before any ledger read.
+# yesterday's; no git check), it warns that this edit is not guarded. When no row
+# binds it and one of those ledgers could not be read, it says that instead, with
+# the reason: the row may stand there. A target anywhere else returns before any
+# ledger read.
 function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool]$YdayExists) {
     $ti = $null
     try {
@@ -1307,6 +1312,7 @@ function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool
         if ($null -eq $script:csgYdayEntries) { $script:csgYdayEntries = @(Read-CsgIndexQuiet $script:csgYdayIdx) }
         $days += @{ Date = $script:csgYday; Entries = @($script:csgYdayEntries) }
     }
+    $unread = ''
     foreach ($day in $days) {
         $no = 0
         foreach ($e in @($day.Entries)) {
@@ -1314,6 +1320,7 @@ function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool
             if (-not (Test-CsgPureCanonical $e $day.Date)) { continue }
             $rec = [pscustomobject]@{ Path = $e; Date = $day.Date; No = $no; Rows = @(); Read = $false; ReadOk = $false; ReadError = $null; Checked = $false; Usable = $false }
             Read-CsgLedgerFile $rec
+            if (-not $rec.ReadOk -and -not $unread) { $unread = 'ledger ' + $e + ' skipped: ' + $rec.ReadError }
             foreach ($i in $infos) {
                 foreach ($row in @(Get-CsgRowHits $rec.Rows $i)) {
                     Add-CsgWarning ("this session was opened on the coordinator's checkout " + $Main + "; this edit in track " + $row.Track + "'s worktree is NOT guarded; start the track in its worktree")
@@ -1322,6 +1329,7 @@ function Add-CsgCoordinatorWarning($Anchors, [string]$Main, $TodayEntries, [bool
             }
         }
     }
+    if ($unread) { Add-CsgWarning ($unread + "; this session was opened on the coordinator's checkout, and it is not known whether this edit lands in a track's worktree") }
 }
 
 # Why (a whole phrase) an anchor was dropped, its git view 'failed' or

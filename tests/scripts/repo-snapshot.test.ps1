@@ -504,6 +504,19 @@ Assert-Has 'N28 a remote branch with head in its name is listed' $r '(?m)^   ori
 Assert-Has 'N28 also in capitals' $r '(?m)^   origin/HEADER\s*$'
 Assert-HasNot 'N28 control: the origin/HEAD pointer is left out' $r '(?m)^   origin/HEAD\b'
 
+Write-Host "(N29) a Tracks table that can be read only in part"
+$led8 = Join-Path $root 'split8.md'
+$rows8 = @("| T6 | $($fx7.Launch) | s1 | c1 | bs7 | docs/** | | live |", "| T7 | $($fx7.Launch) | s1 | c1 | row | docs/** | | live |")
+Set-SnapLedger $led8 @($rows8[0], '', $rows8[1])
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra "-Ledger `"$led8`""
+Assert-Has 'N29 the reason is printed' $r '(?m)^   ledger unreadable: .*is split, or stands below'
+Assert-Coord 'N29 the last line asks for attention' ($r.Last.Contains('ledger unreadable')) $r.Last
+Assert-HasNot 'N29 no row of it is used' $r '\[T[67]\]'
+Set-SnapLedger $led8 ($rows8 + '')
+$r = Invoke-Snap -Cwd $fx7.Launch -Rules $rules7 -Extra "-Ledger `"$led8`""
+Assert-Has 'N29 control: the whole table is read' $r '\[T6\]'
+Assert-Coord 'N29 control: no word of an unreadable ledger' (-not $r.Out.Contains('ledger unreadable')) $r.Out
+
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
 Write-Host "Passed: $script:coordPass  Failed: $script:coordFail"

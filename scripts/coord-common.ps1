@@ -812,28 +812,22 @@ function Split-CoordTableRow([string]$Row) {
 # Session, Model, Cwd, Branch, Scope, PR, Status (missing optional columns are
 # '').
 # Columns are found by header name, any order. Throws (naming the ledger) on a
-# missing Repo, Branch or Scope column or a row whose cell count differs from
-# the header. No `## Tracks` section, or a table with no data rows: no output.
+# missing Repo, Branch or Scope column, a row whose cell count differs from the
+# header, a section with no table, and a table that can be read only in part
+# (Get-CoordTracksFault). No `## Tracks` section, or a table with no data rows:
+# no output.
 # Rows are written to the pipeline one by one: wrap the call in @(...).
 # Also throws when the ledger path is a symbolic link or another reparse point (checked before the open).
 function Read-CoordLedgerTracks {
     param([string]$Path)
     if (Test-CoordLeafIsLink $Path) { throw "the ledger $Path is a symbolic link or another reparse point" }
     $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-    $lines = $text -split '\r\n|\r|\n'
-    $inSection = $false
-    $rows = New-Object System.Collections.Generic.List[string]
-    foreach ($l in $lines) {
-        if (-not $inSection) {
-            if ($l -match '^##\s+Tracks\s*$') { $inSection = $true }
-            continue
-        }
-        if ($l -match '^#{1,2}\s') { break }
-        if ($l.TrimStart().StartsWith('|')) { $rows.Add($l) }
-        elseif ($rows.Count -gt 0) { break }
-    }
-    if ($rows.Count -eq 0) { return }
-    return (ConvertFrom-CoordTracksRows $rows $Path)
+    $st = Get-CoordTracksScan $text
+    if (-not $st.Heading) { return }
+    $fault = Get-CoordTracksFault $st $Path
+    if ($fault) { throw $fault }
+    if ($st.Rows.Count -eq 0) { throw "the ## Tracks section of $Path holds no table" }
+    return (ConvertFrom-CoordTracksRows $st.Rows $Path)
 }
 
 # The row parser Read-CoordLedgerTracks and Read-CoordLedgerTracksBounded
@@ -867,29 +861,87 @@ function ConvertFrom-CoordTracksRows {
     return $result.ToArray()
 }
 
-# One line of the bounded Tracks read: the section scan of
-# Read-CoordLedgerTracks, step by step. $S: Heading, Ended, Rows.
+# The section scan both readers share, one line at a time (Add-CoordTracksLine). Heading: the `## Tracks` line was seen; Rows: the
+# table's lines, the header first; Ended: the table is over (the first other line after its rows, or a `# ` or `## ` line); Closed:
+# the section is over (the next `## ` heading), or a fault was found; Line: the lines seen so far; Fault and FaultLine: why the table can be
+# read only in part, and where. The table is over at Ended, but whether it was whole is known only at Closed or the end of the file, and after Test-CoordTracksRest.
+# $Section is the table's own section: Get-CoordBaselineCi reads the `## Baseline` table through the same scan.
+function New-CoordTracksScan([string]$Section = 'Tracks') { return @{ Section = $Section; Heading = $false; Ended = $false; Closed = $false; Cols = 0; Line = 0; Fault = ''; FaultLine = 0; Rows = (New-Object System.Collections.Generic.List[string]) } }
 function Add-CoordTracksLine($S, [string]$Line) {
+    $S['Line'] = 1 + [int]$S['Line']
     if (-not $S.Heading) {
-        if ($Line -match '^##\s+Tracks\s*$') { $S.Heading = $true }
+        if ($Line -match ('^##\s+' + $S.Section + '\s*$')) { $S.Heading = $true }
         return
     }
-    if ($Line -match '^#{1,2}\s') { $S.Ended = $true; return }
-    if ($Line.TrimStart().StartsWith('|')) { $S.Rows.Add($Line) }
-    elseif ($S.Rows.Count -gt 0) { $S.Ended = $true }
+    if ($Line -match '^##\s') { $S.Ended = $true; $S['Closed'] = $true; return }
+    if ($Line.TrimStart().StartsWith('|')) {
+        if (-not $S.Ended) { $S.Rows.Add($Line); return }
+        $S['Fault'] = 'split'
+    }
+    else {
+        if ($S.Rows.Count -eq 0 -and $Line -notmatch '^#\s') { return }
+        # A row that lost its leading pipe: right below the table any line with a pipe, further down one with a cell for every column.
+        if ($S.Rows.Count -gt 0 -and $Line.Contains('|')) {
+            if (-not $S.Ended) { $S['Fault'] = 'pipe' }
+            else {
+                if (-not $S['Cols']) { $S['Cols'] = (Split-CoordTableRow $S.Rows[0]).Length }
+                # The count of pipes first: splitting is slow, and most notes have too few.
+                if ($Line.Split([char]'|').Length -ge $S['Cols'] -and (Split-CoordTableRow $Line).Length -eq $S['Cols']) { $S['Fault'] = 'row' }
+            }
+        }
+        $S.Ended = $true
+    }
+    if ($S['Fault']) { $S['FaultLine'] = $S['Line']; $S['Closed'] = $true }
 }
 
-# The ledger's Tracks table as the scope guard
-# reads it: lines from the top,
+# Rows behind the heading that ends the section, a stray one in the middle of the table for example, and a second heading of the same name:
+# $Rest is the text from that heading on. A table line there with as many cells as the table's header is taken for a row of it.
+function Test-CoordTracksRest($S, [string]$Rest) {
+    if ($S.Fault -or $S.Rows.Count -eq 0) { return }
+    $cols = (Split-CoordTableRow $S.Rows[0]).Length
+    $text = $Rest -replace '\r\n?', "`n"
+    # A row has at least as many pipes as cells; the pattern asks for them, since splitting every table line is slow.
+    foreach ($m in [regex]::Matches($text, '(?im)^(?:(?<h>##[^\S\n]+' + $S.Section + '[^\S\n]*)|[^\S\n]*\|(?:[^|\n]*\|){' + ($cols - 1) + '}.*)$')) {
+        if (-not $m.Groups['h'].Success -and (Split-CoordTableRow $m.Value).Length -ne $cols) { continue }
+        $S.Fault = if ($m.Groups['h'].Success) { 'twice' } else { 'behind' }
+        $S.FaultLine = $S.Line + $text.Substring(0, $m.Index).Split([char]10).Length - 1
+        return
+    }
+}
+
+# The whole scan of a ledger's text.
+function Get-CoordTracksScan([string]$Text, [string]$Section = 'Tracks') {
+    $st = New-CoordTracksScan $Section
+    $lines = $Text -split '\r\n|\r|\n'
+    for ($k = 0; $k -lt $lines.Length; $k++) {
+        Add-CoordTracksLine $st $lines[$k]
+        if ($st.Closed) { Test-CoordTracksRest $st ($lines[$k..($lines.Length - 1)] -join "`n"); break }
+    }
+    return $st
+}
+
+# Why the scanned table can be read only in part, '' when it is whole. Its rows are never used then: the ones left out would be
+# missing with no word. The kinds: a split table, a lost pipe
+# right below it ('pipe') or further down ('row'), a second heading ('twice'), and rows behind another heading ('behind').
+function Get-CoordTracksFault($S, [string]$Path) {
+    if ($S.Fault -eq 'split') { return "the ## $($S.Section) table of $Path is split, or stands below a '# ' line (rows from line $($S.FaultLine) on would be dropped)" }
+    if ($S.Fault -eq 'pipe') { return "line $($S.FaultLine) of $Path, right below the ## $($S.Section) table, holds a pipe: a row without its leading pipe, or a note that needs a blank line above it" }
+    if ($S.Fault -eq 'row') { return "line $($S.FaultLine) of $Path, below the ## $($S.Section) table, has a cell for every column: a row without its leading pipe" }
+    if ($S.Fault -eq 'twice') { return "line $($S.FaultLine) of $Path is a second '## $($S.Section)' heading (the rows below it would be dropped)" }
+    if ($S.Fault -eq 'behind') { return "line $($S.FaultLine) of $Path, below the heading that ends the ## $($S.Section) section, reads as a row of its table (it would be dropped)" }
+    return ''
+}
+
+# The ledger's Tracks table as the scope guard reads it: lines from the top,
 # through a handle that lets a writer keep the file open, within the first
-# 1 MiB (1048576 bytes), stopping at the line that ends the table (the first
-# non-table line after its rows, as Read-CoordLedgerTracks ends it). The rest
-# of the file is not read, so the read stays small as the Log grows.
+# 1 MiB (1048576 bytes). Line by line it goes to the next `## ` heading; the
+# text behind that is searched in one step, for what Test-CoordTracksRest names.
 # Malformed (Ok = $false, Error says why; never used in part): no `## Tracks`
 # heading in what was read, no table in the section, a table not ended within
 # the 1 MiB or before the end of the file (the newline that ends the file's
-# last line is no line of its own), and what Read-CoordLedgerTracks throws on
-# (a missing Repo, Branch or Scope column, a ragged row, a ledger path that is a
+# last line is no line of its own), a section not ended within the 1 MiB (a
+# split table could go on behind it), and what Read-CoordLedgerTracks throws on
+# (a table that can be read only in part, a missing Repo, Branch or Scope column, a ragged row, a ledger path that is a
 # symbolic link or another reparse point: refused before the open). A table with a
 # header row and no data rows is Ok with no rows. Returns { Ok; Rows (the
 # objects Read-CoordLedgerTracks returns); TimedOut; Error }.
@@ -909,7 +961,8 @@ function Read-CoordLedgerTracksBounded {
     try { $fs = Open-CoordReadStream $Path $bounded }
     catch { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = "cannot open ${Path}: $($_.Exception.Message)" } }
     $late = $false
-    $st = @{ Heading = $false; Ended = $false; Rows = (New-Object System.Collections.Generic.List[string]) }
+    $st = New-CoordTracksScan
+    $rest = ''
     try {
         $total = $fs.Length
         $limit = [int][Math]::Min($total, [long]$cap)
@@ -918,7 +971,7 @@ function Read-CoordLedgerTracksBounded {
         $have = 0
         $pos = 0
         $eof = $false
-        while (-not $st.Ended) {
+        while (-not $st.Fault) {
             if ($have -lt $limit) {
                 $readArgs = @{ Stream = $fs; MaxBytes = [int][Math]::Min(65536, $limit - $have) }
                 if ($bounded) { $readArgs['TimeoutMs'] = $TimeoutMs - [int]$sw.ElapsedMilliseconds }
@@ -935,31 +988,38 @@ function Read-CoordLedgerTracksBounded {
             }
             # Every complete (LF-ended) line read so far; a CR before the LF is
             # part of the line end, a CR elsewhere ends a line too.
-            while (-not $st.Ended -and $pos -lt $have) {
+            while (-not $st.Closed -and $pos -lt $have) {
                 $lf = [Array]::IndexOf($buf, [byte]10, $pos, $have - $pos)
                 if ($lf -lt 0) { break }
                 $line = $utf8.GetString($buf, $pos, $lf - $pos)
                 $pos = $lf + 1
                 if ($line.EndsWith("`r")) { $line = $line.Substring(0, $line.Length - 1) }
-                foreach ($part in $line.Split([char]13)) { Add-CoordTracksLine $st $part; if ($st.Ended) { break } }
+                $parts = $line.Split([char]13)
+                for ($k = 0; $k -lt $parts.Length; $k++) { Add-CoordTracksLine $st $parts[$k]; if ($st.Closed) { $rest = $parts[$k..($parts.Length - 1)] -join "`n"; break } }
             }
-            if ($st.Ended -or $eof -or $have -ge $limit) { break }
+            if ($st.Fault -or $eof -or $have -ge $limit) { break }
         }
         # The whole file is in hand: its last line, when it has no LF, is a line.
-        if (-not $late -and -not $st.Ended -and $total -le $cap -and $pos -lt $have) {
-            foreach ($part in $utf8.GetString($buf, $pos, $have - $pos).Split([char]13)) { Add-CoordTracksLine $st $part; if ($st.Ended) { break } }
+        if (-not $late -and -not $st.Closed -and $total -le $cap -and $pos -lt $have) {
+            $parts = $utf8.GetString($buf, $pos, $have - $pos).Split([char]13)
+            $pos = $have
+            for ($k = 0; $k -lt $parts.Length; $k++) { Add-CoordTracksLine $st $parts[$k]; if ($st.Closed) { $rest = $parts[$k..($parts.Length - 1)] -join "`n"; break } }
         }
+        if (-not $late -and $st.Closed) { Test-CoordTracksRest $st ($rest + "`n" + $utf8.GetString($buf, $pos, $have - $pos)) }
     }
     catch { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = "cannot read ${Path}: $($_.Exception.Message)" } }
     finally { $fs.Dispose() }
     if ($late) { return $timedOut }
     $where = if ($total -gt $cap) { 'within the first 1 MiB of' } else { 'in' }
     if (-not $st.Heading) { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = "no '## Tracks' heading $where $Path" } }
+    $fault = Get-CoordTracksFault $st $Path
+    if ($fault) { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = $fault } }
     if (-not $st.Ended) {
         $why = if ($total -gt $cap) { "the ## Tracks table of $Path does not end within the first 1 MiB" } else { "the ## Tracks table of $Path runs to the end of the file with no line after it" }
         return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = $why }
     }
     if ($st.Rows.Count -eq 0) { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = "the ## Tracks section of $Path holds no table" } }
+    if (-not $st.Closed -and $total -gt $cap) { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = "the ## Tracks section of $Path does not end within the first 1 MiB, so its table may go on behind that" } }
     try { $parsed = @(ConvertFrom-CoordTracksRows $st.Rows $Path) }
     catch { return [pscustomobject]@{ Ok = $false; Rows = @(); TimedOut = $false; Error = $_.Exception.Message } }
     return [pscustomobject]@{ Ok = $true; Rows = [object[]]$parsed; TimedOut = $false; Error = $null }
@@ -1230,7 +1290,8 @@ function Get-CoordCheckSummary {
 # path; the known repos are $Repo and the rooted Repo cells of the Tracks
 # table (a Tracks table that cannot be read is 'unknown': it is the evidence
 # a shared folder name is told apart by). A header that repeats a column name,
-# in any case (blank names aside), is 'unknown'. Known limit: only a path in the
+# in any case (blank names aside), is 'unknown', and so is a table that can be read
+# only in part (Get-CoordTracksFault names the ways). Known limit: only a path in the
 # Tracks table tells two checkouts of one folder name apart, so with a Baseline
 # row written as a bare folder name, a second checkout of that name that has no
 # Tracks row cannot be seen. Write the Baseline Repo cell as a full path when
@@ -1252,15 +1313,14 @@ function Get-CoordBaselineCi {
             }
         }
         catch { return [pscustomobject]@{ Ci = 'unknown'; Why = "the Tracks table could not be read: $($_.Exception.Message)" } }
-        $lines = [System.IO.File]::ReadAllText($LedgerPath, [System.Text.Encoding]::UTF8) -split '\r\n|\r|\n'
-        $inBase = $false
+        # A row left out may be the one of this repo, or a newer one.
+        $scan = Get-CoordTracksScan ([System.IO.File]::ReadAllText($LedgerPath, [System.Text.Encoding]::UTF8)) 'Baseline'
+        $fault = Get-CoordTracksFault $scan $LedgerPath
+        if ($fault) { return [pscustomobject]@{ Ci = 'unknown'; Why = $fault } }
         $head = $null
         $mine = New-Object System.Collections.Generic.List[object]
         $doubt = $null
-        foreach ($l in $lines) {
-            if (-not $inBase) { if ($l -match '^##\s+Baseline\s*$') { $inBase = $true }; continue }
-            if ($l -match '^#{1,2}\s') { break }
-            if (-not $l.TrimStart().StartsWith('|')) { if ($head) { break } else { continue } }
+        foreach ($l in $scan.Rows) {
             $cells = Split-CoordTableRow $l
             if (-not $head) {
                 $head = $cells

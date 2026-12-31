@@ -76,9 +76,11 @@
 # COULD NOT CHECK for every repo: an index that cannot be read or lists more than it can
 # hold (over 8 ledgers or 64 KiB), a listed path that is a folder, a ledger the scope
 # guard's reader refuses (Read-CoordLedgerTracksBounded: no `## Tracks` heading, no table,
-# a table that runs to the end of the file, a ragged row), and a Tracks table split by a
-# non-table line (the reader would drop the rows below it). Not refused: a file cut between
-# the CR and the LF of a table row reads as Ok with fewer rows (the reader's, in coord-common;
+# a table that runs to the end of the file, a ragged row, a table that can be read only in
+# part). Not refused: a row behind a stray heading, or without its
+# leading pipe below a blank line, that also has a cell too few or too many; a row behind a stray heading without its
+# leading pipe; and a file cut between
+# the CR and the LF of a table row: that reads as Ok with fewer rows (the reader's, in coord-common;
 # the coord writers swap the file whole, so only a writer that is not atomic can tear it).
 # A live row of yesterday's ledger protects only until today's ledger has a row with the same Track
 # and Repo (trimmed, any case) that is MERGED or DONE (the carry rule: the track ended). A live
@@ -242,23 +244,6 @@ function Get-LedgerPresence([string]$Path) {
     return [pscustomobject]@{ State = $(if (($a -band [System.IO.FileAttributes]::Directory) -ne 0) { 'dir' } else { 'file' }); Why = '' }
 }
 
-# '' when the ## Tracks section holds one unbroken table; else why not. A table line after
-# the line that ended the table (up to the next # or ## heading, as the reader reads it).
-function Find-TracksSplit([string]$Path) {
-    try { $lines = [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8) } catch { return "ledger unreadable: $(([string]$_.Exception.Message) -replace '\s+', ' ')" }
-    $in = $false; $seenRow = $false; $ended = $false
-    foreach ($ln in $lines) {
-        if (-not $in) { if ($ln -match '^##\s+Tracks\s*$') { $in = $true }; continue }
-        if ($ln -match '^#{1,2}\s') { break }
-        if ($ln.TrimStart().StartsWith('|')) {
-            if ($ended) { return "ledger $Path has a ## Tracks table split by a non-table line (rows below it would be dropped)" }
-            $seenRow = $true
-        }
-        elseif ($seenRow) { $ended = $true }
-    }
-    return ''
-}
-
 # ---- ledgers ----------------------------------------------------------------
 $ledgerPaths = New-Object System.Collections.Generic.List[string]
 # The age of each ledger read: 0 = today's (or the one -Ledger file), 1 = yesterday's. A file the
@@ -303,14 +288,10 @@ else {
 $ledgerRows = New-Object System.Collections.Generic.List[object]
 if (-not $ledgerError) {
     foreach ($lp in $ledgerPaths) {
-        # The scope guard's reader, one read: no Tracks heading, no table, or a table that
-        # runs to the end of the file is refused (a cut between a row's CR and LF is not).
+        # The scope guard's reader, one read: no Tracks heading, no table, a table that can be read
+        # only in part, or one that runs to the end of the file is refused (a cut between a row's CR and LF is not).
         $rd = Read-CoordLedgerTracksBounded $lp
         if (-not $rd.Ok) { $ledgerError = "ledger unreadable: $(([string]$rd.Error) -replace '\s+', ' ')"; break }
-        # The reader ends the table at its first non-table line, so a blank line inside the
-        # table would drop every row below it and still read as Ok: refuse a split table.
-        $split = Find-TracksSplit $lp
-        if ($split) { $ledgerError = $split; break }
         foreach ($row in @($rd.Rows)) { $row | Add-Member -NotePropertyName Age -NotePropertyValue ([int]$ledgerAge[$lp]) -Force; $ledgerRows.Add($row) }
     }
 }

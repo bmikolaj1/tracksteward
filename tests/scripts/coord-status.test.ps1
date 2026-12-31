@@ -150,7 +150,13 @@ Assert-Coord 'T1g a last row without its leading pipe -> exit 2, never a board w
 $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'))
 Set-CoordTextFile $l.Path ((Get-Content -LiteralPath $l.Path -Raw -Encoding UTF8) -replace '## Tracks', "## Tracks`n# a note")
 $r = Invoke-Board $l
-Assert-Coord 'T1i a table below a "# " line, where the other readers see none -> exit 2' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - .*\(rows from line 10 on') $r.Out
+Assert-Coord 'T1i a table below a "# " line -> exit 2' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - .*\(rows from line 10 on') $r.Out
+$l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), '## noon', (Get-Row 'b' 'BLOCKED 10:00'))
+$r = Invoke-Board $l
+Assert-Coord 'T1j a stray heading between two rows -> exit 2, never a board without the row below' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - line 13 .*below the heading that ends the ## Tracks section') $r.Out
+$l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), '', (Get-Row 'b' 'BLOCKED 10:00').Substring(2))
+$r = Invoke-Board $l
+Assert-Coord 'T1k a row without its leading pipe below a blank line -> exit 2, never a board without it' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - line 13 .*has a cell for every column') $r.Out
 $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), '', 'a note below the table, with a | in it')
 $r = Invoke-Board $l
 Assert-Coord 'T1h a note below the table is no split' ($r.Code -eq 0 -and $r.Last -match ': 1 running, ') $r.Out

@@ -72,6 +72,17 @@
 - **`coord-brief.ps1` fills nothing from a ragged Baseline table.** A row with a cell too few or too many put values
   under the wrong column names, and a row below a blank line or a `# ` line was not read. Such a row, or a column name used
   twice, now leaves the Baseline slots open for every track.
+- **A Tracks table that can be read only in part is refused.** The readers all scripts share dropped the rows that stood
+  below a blank line, a note or a stray heading, and a row that had lost its leading pipe. The scope guard did not guard
+  those tracks, `slot-check.ps1` could say READY for a branch with two live rows, and `prune-scan.ps1` could, below a
+  stray heading or for a lost pipe, take a live track's worktree for safe to delete. Such a table is now refused with
+  the reason and the line number, and so are a second `## Tracks` heading and a later table with as many columns.
+  `coord-set.ps1`, `coord-handoff.ps1` and `coord-status.ps1` go by the same check. While a ledger cannot be read, the
+  scope guard guards none of its rows and warns on every edit, as it did for a row with a missing cell; a session on the
+  coordinator's checkout hears it for an edit in a linked worktree.
+- **`slot-check.ps1` does not take "no CI" from such a Baseline table either.** A newer row below a blank line, a note or
+  a stray heading, without its leading pipe, or below a second `## Baseline` heading was not read, so a pull request
+  without checks could read as READY.
 - Tests for paths that had none: a deletion pushed beside a refused branch, a suite that runs out of time, a failing
   `git ls-remote`, a fast-forward git refuses, `core.hooksPath` not set, a skip-worktree edit, two session folders. The
   snapshot's tests no longer accept a line from another track. The check that a test run left the real index folder
@@ -81,6 +92,16 @@
   runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six
   such runs in one suite run are red everywhere. Any other wrong verdict is red at once, as before.
 - **Known limits.**
+  - A row with two faults at once is still dropped with no word, in the Tracks table and in the Baseline table: one
+    behind a stray heading that also lost its leading pipe or has a cell too few or too many, and one below a blank line
+    or a note that lost its leading pipe and has a cell too few or too many. So is a newer table with other
+    columns under another heading, such as `## Baseline 11:00`: edit the table in place.
+  - A table further down with as many columns as the Baseline table is taken for lost rows of it, also when it is the
+    Tracks table. `slot-check.ps1` then treats the repo as one with CI and says WAIT; `-Ci none` gets past it.
+  - Two scripts still read the Baseline table with a check of their own, so keep it whole. `coord-status.ps1` stops at the
+    first line that is no table row, and may then show a slot on the wrong row. `coord-brief.ps1` can fill a brief from the
+    older row when the newer one stands below a stray heading or a second `## Baseline` heading, or lost its leading pipe
+    further down.
   - On a GitHub runner, up to three cases in which the guard always runs out of time read UNCHECKED, and a wait for a
     network host is noticed only from 8.5 seconds on, not 3.4. A local run shows both red.
   - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
