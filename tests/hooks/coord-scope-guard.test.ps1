@@ -2116,6 +2116,26 @@ Invoke-Group 'Z real index' {
     Report ((Get-CoordRealIndexLeak -Before $zBefore -Marker $root -Dir $zDir) -match 'rewritten: .*a\.ledgers') 'Z-2 a rewritten index file is a leak'
     Remove-Item -LiteralPath (Join-Path $zDir 'a.ledgers')
     Report ((Get-CoordRealIndexLeak -Before $zBefore -Marker $root -Dir $zDir) -match 'removed: .*a\.ledgers') 'Z-2 a removed index file is a leak'
+    # Z-2 a ticket of the test queue goes when its run starts; only that file, only by going
+    $zq = Join-Path $root 'z-queue'
+    $zTicket = '0639343021015983007-eafb8205.ticket'
+    $zPid = 'host-queue\tickets\0639343021015983008-eafb8206-p1234.ticket'
+    $zFiles = @("host-queue\tickets\$zTicket", "host-queue\$zTicket", "x\host-queue\tickets\$zTicket", 'host-queue\tickets\note.ticket', 'host-queue\host.lock')
+    foreach ($f in $zFiles + $zPid) {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $zq $f)))
+        [IO.File]::WriteAllText((Join-Path $zq $f), "waits`n")
+    }
+    $zBefore = Get-CoordRealIndexSnapshot -Dir $zq
+    [IO.File]::WriteAllText((Join-Path $zq $zFiles[0]), "other`n")
+    $got = Get-CoordRealIndexLeak -Before $zBefore -Marker $root -Dir $zq
+    Report ($got -match '^rewritten: .*\.ticket$') 'Z-2 a rewritten queue ticket is a leak' $got
+    Remove-Item -LiteralPath (Join-Path $zq $zFiles[0]), (Join-Path $zq $zPid)
+    $got = Get-CoordRealIndexLeak -Before $zBefore -Marker $root -Dir $zq
+    Report ($zBefore.Count -eq $zFiles.Count + 1 -and $got -ceq '') 'Z-2 a queue ticket that is gone, with or without a process id in its name, is not a leak' $got
+    foreach ($f in $zFiles[1..4]) { Remove-Item -LiteralPath (Join-Path $zq $f) }
+    $got = @((Get-CoordRealIndexLeak -Before $zBefore -Marker $root -Dir $zq) -split "`n" | Sort-Object)
+    $want = @($zFiles[1..4] | ForEach-Object { "removed: \$_" } | Sort-Object)
+    Report (($got -join '|') -ceq ($want -join '|')) 'Z-2 any other file that is gone is a leak: a ticket name in another folder, another file beside the tickets, host.lock' ($got -join '|')
     # Z-3 sessions\: the fixture check skips it, so a row that lost the scratch env and wrote its anchor there is found by content
     Report ((Get-RealSessionsLeak -Marker $root -Dir $zDir) -ceq '') 'Z-3 sessions\ anchors that do not name the scratch root (a live guard''s) are not a leak'
     [IO.File]::WriteAllText((Join-Path $zDir 'sessions\s3.anchor'), "anchor for " + $root.ToUpper() + "\repo")

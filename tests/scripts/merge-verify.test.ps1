@@ -22,14 +22,15 @@
 #   V5   the branch is already gone -> "already gone", OK
 #   V6   a tracked change in the launch checkout -> ff skipped, file and HEAD
 #        unchanged, OK
-#   V7   untracked files only -> ff happens
+#   V7   untracked files only -> ff happens; one that the merge would overwrite
+#        (V7b) -> git refuses, PROBLEM, HEAD and the file unchanged
 #   V8   launch checkout on another branch, or -Repo a linked worktree -> ff skipped
 #   V9   local commits ahead of origin -> ff skipped (diverged)
 #   V10  -NoFastForward -> skipped; no -DeleteBranch -> branch kept (see D1)
 #   V11  config: a local core.bare=true, core.autocrlf or diff.* -> WARN, PROBLEM,
 #        exit 1; core.hooksPath `.githooks` or `<main>\.githooks` -> ok, a
-#        foreign one (with a .githooks folder present) -> WARN; an empty
-#        effective user.name -> WARN
+#        foreign one or none at all (with a .githooks folder present) -> WARN; an
+#        empty effective user.name -> WARN
 #   V12  a fork PR (isCrossRepository) -> branch untouched
 #   V13  gh fails, or origin cannot be fetched -> exit 2
 #   V14  a head branch named main, master, or equal to baseRefName -> never deleted
@@ -54,6 +55,9 @@
 #        character does not fast-forward main; a live row whose branch differs
 #        from the merged one only that way still gets its NOTIFY line; origin's
 #        default branch is read whole, also with a no-break space at its end
+#   V28  git ls-remote fails after a good fetch: for the default branch or for the
+#        branch tip -> unknown, PROBLEM, the branch stays; for the re-read after
+#        the delete -> unknown, PROBLEM, never "deleted"
 #   Not covered by a row: a delete whose push exits non-zero while the re-read
 #   shows the ref gone ("unknown: ..."); no fixture produces it.
 #   N1-N13 (NOTIFY lines after an OK verdict; -Ledger scratch
@@ -205,6 +209,12 @@ $r = Invoke-Verify $c (Get-MergedJson $c)
 Assert-Verify 'V7' $r 'OK' 0 @('checkout ff')
 Assert-Coord 'V7 fast-forwarded' ((Get-LaunchHead $c) -ceq $c.Merge)
 Assert-Coord 'V7 the untracked file survives' (Test-Path (Join-Path $c.Fx.Launch 'scratch/untracked.txt'))
+$c = New-MergedCase 'v7b'
+Set-CoordFile $c.Fx.Launch 'docs/x.md' "mine`n"
+$r = Invoke-Verify $c (Get-MergedJson $c)
+Assert-Verify 'V7b' $r 'PROBLEM' 1 @('checkout failed: git refused the fast-forward (exit ')
+Assert-Coord 'V7b HEAD unchanged' ((Get-LaunchHead $c) -ceq $c.Before)
+Assert-Coord 'V7b the untracked file is untouched' ([System.IO.File]::ReadAllText((Join-Path $c.Fx.Launch 'docs/x.md')) -ceq "mine`n")
 
 Write-Host "(V8) other branch, linked worktree"
 $c = New-MergedCase 'v8a'
@@ -260,6 +270,14 @@ Assert-Verify 'V11-hooksPath-relative' $r 'OK' 0 @('config ok')
 Invoke-HookTestGit $c.Fx.Launch @('config', 'core.hooksPath', (Join-Path $c.Fx.Base 'elsewhere-hooks'))
 $r = Invoke-Verify $c (Get-MergedJson $c)
 Assert-Verify 'V11-hooksPath-foreign' $r 'PROBLEM' 1 @('WARN', 'core.hooksPath')
+# None at all: the runner's own global and system config must not lend one.
+$c = New-MergedCase 'v11f'
+[void][IO.Directory]::CreateDirectory((Join-Path $c.Fx.Launch '.githooks'))
+Invoke-HookTestGit $c.Fx.Launch @('config', '--unset', 'core.hooksPath')
+$noGlobal = Join-Path $c.Fx.Base 'empty.gitconfig'
+[System.IO.File]::WriteAllText($noGlobal, '', $coordUtf8)
+$r = Invoke-Verify $c (Get-MergedJson $c) -ExtraEnv @{ GIT_CONFIG_GLOBAL = $noGlobal; GIT_CONFIG_NOSYSTEM = '1' }
+Assert-Verify 'V11-hooksPath-unset' $r 'PROBLEM' 1 @('config WARN: core.hooksPath unset (.githooks not active)')
 $c = New-MergedCase 'v11e'
 Invoke-HookTestGit $c.Fx.Launch @('config', '--unset', 'user.name')
 $emptyGlobal = Join-Path $c.Fx.Base 'empty.gitconfig'
@@ -334,6 +352,22 @@ $c = New-MergedCase 'v21'
 $r = Invoke-Verify $c (Get-MergedJson $c) -ListRules @((New-CoordRule '^pr list ' '' 1))
 Assert-Verify 'V21-open-pr-check-fails' $r 'PROBLEM' 1 @('unknown: could not list open PRs')
 Assert-Coord 'V21 the branch is still there' (Test-RemoteBranch $c)
+
+Write-Host "(V28) git ls-remote fails"
+# An upload-pack wrapper that fails one call. The calls of one run, in order: fetch, fetch of the base,
+# ls-remote --symref, the tip read, the re-read after the delete.
+foreach ($k in @(@(3, "branch unknown: origin's default branch could not be read (git ls-remote --symref failed)", $true),
+        @(4, 'branch unknown: git ls-remote failed', $true), @(5, 'branch unknown: delete exit 0, re-read failed', $false))) {
+    $c = New-MergedCase "v28-$($k[0])"
+    $up = Join-Path $c.Fx.Base 'upload.sh'
+    [System.IO.File]::WriteAllText($up, "#!/bin/sh`nn=`$((`$(cat `"`$0.n`") + 1))`necho `$n > `"`$0.n`"`n[ `$n -eq $($k[0]) ] && exit 1`nexec git upload-pack `"`$1`"`n", $coordUtf8)
+    [System.IO.File]::WriteAllText("$up.n", "0`n", $coordUtf8)
+    Invoke-HookTestGit $c.Fx.Launch @('config', 'remote.origin.uploadpack', "sh '$($up.Replace('\', '/'))'")
+    $r = Invoke-Verify $c (Get-MergedJson $c)
+    Assert-Verify "V28-call-$($k[0])" $r 'PROBLEM' 1 @($k[1])
+    Assert-Coord "V28-call-$($k[0]) never claims deleted" (-not $r.Last.Contains('branch deleted')) $r.Last
+    Assert-Coord "V28-call-$($k[0]) feat on origin: $($k[2])" ((Test-RemoteBranch $c) -eq $k[2])
+}
 
 Write-Host "(V20) a local branch named origin/main does not shadow the remote ref"
 $c = New-MergedCase 'v20'

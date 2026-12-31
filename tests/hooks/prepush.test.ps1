@@ -66,6 +66,8 @@
 # P27 a commit message holding an entry whose words U+180E parts (written with a
 #     space), and a file holding an entry with U+FE0F inside its word (Q53 F6):
 #     each push refused, the branch not on the remote, no word printed
+# P28 a deletion and a dirty new branch in one push: the deletion does not end
+#     the check, so the push is refused and neither ref changes on the remote
 # S1  the copy's scrub suite run without -History, TRACKSTEWARD_SCRUB_DENYLIST
 #     unset: exit 0 with a loud NOT CHECKED line (a clone without the private file)
 # S2  the same, the variable set to a missing file: exit 1
@@ -191,6 +193,12 @@ try {
     Invoke-HookTestGit $tmp @('--git-dir', $origin, 'branch', 'p6', $base)
     $r = Invoke-TestPush @('origin', '--delete', 'p6')
     Assert-Coord 'P6 deleting a remote branch is allowed with nothing to scan' (($r.Code -eq 0) -and -not (Get-RemoteRef 'refs/heads/p6') -and ($r.Out -match 'pre-push: deletion 1 of the push: nothing to scan') -and ($r.Out -notmatch 'scanning')) (Format-Push $r)
+
+    Write-Host '(P28) a deletion and a dirty branch in one push'
+    Invoke-HookTestGit $tmp @('--git-dir', $origin, 'branch', 'p28gone', $base)
+    New-TestCommit 'p28' $base "note $entry beside a deletion"
+    $r = Invoke-TestPush @('origin', ':p28gone', 'p28')
+    Assert-Coord 'P28 a deletion beside a new branch whose commit message holds the entry: the push is refused and neither ref changes' (($r.Code -ne 0) -and ((Get-RemoteRef 'refs/heads/p28gone') -ceq $base) -and -not (Get-RemoteRef 'refs/heads/p28') -and ($r.Out -match 'pre-push: deletion 1 of the push: nothing to scan') -and ($r.Out -match 'commit message [0-9a-f]{7}:1: denylist entry 1')) (Format-Push $r)
 
     Write-Host '(P7) an existing remote branch moved forward'
     $p3Remote = Get-RemoteRef 'refs/heads/p3'
