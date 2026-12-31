@@ -2,7 +2,7 @@
 #
 # slot-check.ps1 - is this PR ready for its merge slot? One call, one verdict.
 #
-# Reads the PR with `gh pr view`, fetches its head from origin
+# Reads the PR in one question to GitHub (Read-CoordPrChecks), fetches its head from origin
 # (refs/pull/<n>/head) and its base branch, and prints:
 #   - the PR's state, base, head branch and FULL head sha (what
 #     `gh pr merge --match-head-commit` needs);
@@ -15,10 +15,11 @@
 #     HOLD  not open, draft, CONFLICTING, a failing check, a file out of scope,
 #           a base other than -Base (default main), or GitHub's mergeStateStatus
 #           DIRTY, DRAFT or BLOCKED (branch protection; but see WAIT for a
-#           BLOCKED with a check pending and none failing)
+#           BLOCKED with a listed check pending and none failing; a run that
+#           waits without a job does not explain a BLOCKED)
 #     WAIT  a pending check, mergeability UNKNOWN, origin's head differs from
 #           gh's, the head does not contain origin/<base> (behind), or
-#           mergeStateStatus BLOCKED while a check is pending and none is
+#           mergeStateStatus BLOCKED while a listed check is pending and none is
 #           failing (most likely a required check still running), BEHIND,
 #           UNKNOWN, missing or not recognized, or no checks reported while the
 #           repo is not recorded as having no CI (see Checks)
@@ -43,6 +44,14 @@
 # MERGED or DONE are finished and skipped (Test-CoordRowTerminal), since
 # sequential tracks can share one branch. No live such row, or more than one,
 # is "could not check".
+#
+# Runs: a run of GitHub Actions counts too, not only its jobs, because a job is a
+# check only once it exists. A run that is not finished is pending; one that
+# failed to start, needs approval, was cancelled or ended badly is failing, named
+# `<workflow> (run <id>)`, unless a listed job of it says so already.
+# `gh run view <id> --repo <owner/name>` says more. A cancelled check or run
+# is failing also when a newer run replaced it: start it again, wait for the end
+# of the whole run, and check again.
 #
 # Checks: a PR that reports no checks is READY only when the repo has no CI.
 # That is the CI column of the ledger's Baseline row for this repo
@@ -94,9 +103,9 @@ $url = Invoke-CoordGit $repoRoot @('remote', 'get-url', 'origin')
 if ($url.Code -ne 0 -or -not $url.Out[0]) { Exit-CouldNotCheck "no origin remote in $repoRoot" }
 $originUrl = $url.Out[0].Trim()
 
-$gh = Invoke-CoordGhJson @('pr', 'view', "$Pr", '--repo', $originUrl, '--json', 'number,state,isDraft,mergeable,mergeStateStatus,headRefName,headRefOid,baseRefName,statusCheckRollup')
+$gh = Read-CoordPrChecks $originUrl $Pr
 if (-not $gh.Ok) { Exit-CouldNotCheck $gh.Error }
-$pv = $gh.Data
+$pv = $gh.Pr
 $why = Test-CoordPrView $pv -Checks -Draft
 if ($why) { Exit-CouldNotCheck $why }
 $head = [string]$pv.headRefOid
@@ -158,7 +167,7 @@ $baseTip = Invoke-CoordGit $repoRoot @('rev-parse', '--verify', '--quiet', "refs
 if ($baseTip.Code -ne 0 -or -not (Test-CoordSha40 $baseTip.Out[0])) { Exit-CouldNotCheck "could not read origin/$base" }
 $files = @($cf.Files)
 $outside = @($files | Where-Object { -not (Test-CoordInScope $_ $globs -GitPath) })
-$checks = Get-CoordCheckSummary $pv.statusCheckRollup
+$checks = Get-CoordCheckSummary $pv.statusCheckRollup $gh.Runs
 
 $hold = New-Object System.Collections.Generic.List[string]
 $wait = New-Object System.Collections.Generic.List[string]
@@ -177,8 +186,9 @@ switch -CaseSensitive ($mergeState) {
     # BLOCKED while a check is pending and none is failing is most likely that
     # required check, and clears when it passes; otherwise it is a failing
     # check, a missing review or another rule.
+    # Only a check in the list explains it: a run without a job is no required check yet.
     'BLOCKED' {
-        if ($checks.Pending.Count -and -not $checks.Fail.Count) { $wait.Add('mergeStateStatus BLOCKED while checks are pending (most likely a required check still running; if it stays BLOCKED after they pass, a review or another rule blocks the merge)') }
+        if ($checks.ListedPending -and -not $checks.Fail.Count) { $wait.Add('mergeStateStatus BLOCKED while checks are pending (most likely a required check still running; if it stays BLOCKED after they pass, a review or another rule blocks the merge)') }
         else { $hold.Add('branch protection blocks the merge (mergeStateStatus BLOCKED, and not only by a pending check: a failing required check, a review missing, or another rule)') }
     }
     'DIRTY' { if ($mergeable -ne 'CONFLICTING') { $hold.Add('mergeStateStatus DIRTY (merge conflicts)') } }
@@ -197,7 +207,7 @@ if ($outside.Count) {
 }
 if ($checks.Pending.Count) { $wait.Add("pending: $($checks.Pending -join ', ')") }
 if ($fetched -ne $head) { $wait.Add("head moved: gh says $head, origin refs/pull/$Pr/head is $fetched") }
-$total = $checks.Pass.Count + $checks.Pending.Count + $checks.Fail.Count
+$total = $checks.Listed
 $ciState = $null
 if ($total -eq 0) {
     # The repo has no CI only when that is proven: -Ci, else the ledger Baseline.

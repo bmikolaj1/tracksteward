@@ -1250,10 +1250,15 @@ function Format-CoordShown([string]$Text, [int]$Max = 0) {
 # SKIPPED passes; anything else fails. StatusContext: SUCCESS passes, PENDING
 # or EXPECTED is pending, anything else fails. An item of neither shape fails,
 # and so does a null item: dropping it could leave zero checks, which reads as
-# "nothing to wait for". Known limit: gh lists a cancelled run beside the newer
-# run that replaced it, and the cancelled one counts as failing (the safe side).
+# "nothing to wait for".
+# $Runs (Read-CoordPrChecks): a run of GitHub Actions says something its jobs do not, because a job is a check only
+# once it exists. A run that is not finished is pending (it waits, or its next job is not there yet); one that ended
+# as anything but SUCCESS, NEUTRAL or SKIPPED fails (it never started, needs approval, was cancelled before it had a
+# job). Named as `<workflow> (run <id>)`, and only when no check of that run says the same. A good run adds nothing:
+# it is no passed check. Listed and ListedPending count the checks alone, without the runs.
+# A cancelled check fails, also when a newer run replaced it: which run took its place cannot be told safely.
 function Get-CoordCheckSummary {
-    param($Rollup)
+    param($Rollup, [object[]]$Runs = @())
     $pass = New-Object System.Collections.Generic.List[string]
     $pending = New-Object System.Collections.Generic.List[string]
     $fail = New-Object System.Collections.Generic.List[string]
@@ -1274,7 +1279,21 @@ function Get-CoordCheckSummary {
         }
         else { $fail.Add("$name=<unknown check shape>") }
     }
-    return [pscustomobject]@{ Pass = $pass.ToArray(); Pending = $pending.ToArray(); Fail = $fail.ToArray() }
+    $listed = $pass.Count + $pending.Count + $fail.Count
+    $listedPending = $pending.Count
+    foreach ($run in $Runs) {
+        $done = [string]$run.Status -ceq 'COMPLETED'
+        $good = @('SUCCESS', 'NEUTRAL', 'SKIPPED') -ccontains [string]$run.Conclusion
+        if ($done -and $good) { continue }
+        $said = @(@($Rollup) | Where-Object {
+                $null -ne $_ -and $_.PSObject.Properties['checkSuite'] -and $_.checkSuite -and [string]$_.checkSuite.databaseId -ceq [string]$run.SuiteId -and
+                $(if ($done) { $_.status -eq 'COMPLETED' -and @('SUCCESS', 'NEUTRAL', 'SKIPPED') -notcontains [string]$_.conclusion } else { $_.status -ne 'COMPLETED' })
+            }).Count
+        if ($said) { continue }
+        $name = "$(if ($run.Name) { $run.Name } else { '<unnamed workflow>' }) ($(if ($run.Id) { "run $($run.Id)" } else { "check suite $($run.SuiteId)" }))"
+        if ($done) { $fail.Add("$name=$($run.Conclusion)") } else { $pending.Add($name) }
+    }
+    return [pscustomobject]@{ Pass = $pass.ToArray(); Pending = $pending.ToArray(); Fail = $fail.ToArray(); Listed = $listed; ListedPending = $listedPending }
 }
 
 # Whether the repo $Repo (its main checkout) has CI, from the CI cell of the
@@ -1426,6 +1445,99 @@ function Invoke-CoordGhJson {
     try { $data = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
     catch { return [pscustomobject]@{ Ok = $false; Data = $null; Error = "gh $($GhArgs[0]) $($GhArgs[1]) printed invalid JSON" } }
     return [pscustomobject]@{ Ok = $true; Data = $data; Error = $null }
+}
+
+# The repository behind an origin address: { Ok; HostName; Owner; Name; Error }. A github.com address is read as it
+# stands; any other one (a company server, ssh.github.com, a user name in the address) is asked of gh. gh does not know
+# the aliases of an ssh config: such an address could not be checked with `gh pr view --repo` either. An address
+# without a slash or backslash is refused: gh would take it for a repository of the user.
+function Get-CoordOriginRepo {
+    param([string]$OriginUrl, [scriptblock]$Gh)
+    $m = [regex]::Match($OriginUrl.Trim(), '\A(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?\z')
+    if ($m.Success) { return [pscustomobject]@{ Ok = $true; HostName = 'github.com'; Owner = $m.Groups[1].Value; Name = $m.Groups[2].Value; Error = $null } }
+    $no = { param([string]$Why) [pscustomobject]@{ Ok = $false; HostName = ''; Owner = ''; Name = ''; Error = $Why } }
+    if ($OriginUrl -notmatch '[\\/]') { return (& $no "the origin address '$OriginUrl' names no owner") }
+    $r = & $Gh @('repo', 'view', $OriginUrl, '--json', 'name,owner,url')
+    if (-not $r.Ok) { return (& $no $r.Error) }
+    $server = [regex]::Match([string]$r.Data.url, '\Ahttps://([A-Za-z0-9.-]+)(?::\d+)?/')
+    $owner = [string]$r.Data.owner.login
+    $name = [string]$r.Data.name
+    if ($r.Data -is [array] -or -not $owner -or -not $name -or -not $server.Success) { return (& $no 'gh repo view did not name the repository of origin') }
+    return [pscustomobject]@{ Ok = $true; HostName = $server.Groups[1].Value; Owner = $owner; Name = $name; Error = $null }
+}
+
+# One reading of a pull request: { Ok; Pr; Runs; Error }. Pr has the fields of `gh pr view` that Test-CoordPrView
+# and the callers read, statusCheckRollup as a list included; Runs are the GitHub Actions runs of its head commit,
+# { SuiteId; Id; Name; Status; Conclusion }, with or without a job. Both come from the same answer: `gh pr view` shows no run
+# without a job, and a second question would be about another moment. Other apps are left out of Runs: many never report.
+# 100 checks and 100 runs fit in one answer; the rest is read page by page, and only as long as the head and the two
+# counts stay the same. That alone does not prove the pages fit together: GitHub's place in the list of checks is a number, so one
+# can slip from one page to the other. So GitHub's own combined state of the checks is read too: when it is not
+# SUCCESS and nothing counted here fails or is pending, a check is missing. An error, a missing list, a suite without app or workflowRun, a count
+# that is not reached or a commit that is not the head is Ok = $false, never "no checks". $Gh runs gh: arguments in, { Ok; Data; Error } out.
+function Read-CoordPrChecks {
+    param([string]$OriginUrl, [int]$Number, [scriptblock]$Gh = { param([string[]]$GhArgs) Invoke-CoordGhJson $GhArgs })
+    $no = { param([string]$Why) [pscustomobject]@{ Ok = $false; Pr = $null; Runs = @(); Error = $Why } }
+    $repo = Get-CoordOriginRepo $OriginUrl $Gh
+    if (-not $repo.Ok) { return (& $no $repo.Error) }
+    # One line and no double quote: Windows PowerShell 5.1 and cmd.exe would break the argument.
+    $query = 'query($owner:String!,$name:String!,$number:Int!,$checksAfter:String,$runsAfter:String){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
+        'number state isDraft mergeable mergeStateStatus headRefName headRefOid baseRefName commits(last:1){nodes{commit{oid ' +
+        'checkSuites(first:100,after:$runsAfter){totalCount pageInfo{hasNextPage endCursor} nodes{databaseId status conclusion app{slug} workflowRun{databaseId workflow{name}}}} ' +
+        'statusCheckRollup{state contexts(first:100,after:$checksAfter){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion checkSuite{databaseId}} ... on StatusContext{context state}}}}}}}}}}'
+    $first = $null
+    $notGreen = $null
+    $lists = [ordered]@{
+        checks = @{ What = 'checks'; Arg = 'checksAfter'; Nodes = (New-Object System.Collections.Generic.List[object]); Total = -1; After = ''; More = $true }
+        runs = @{ What = 'check suites'; Arg = 'runsAfter'; Nodes = (New-Object System.Collections.Generic.List[object]); Total = -1; After = ''; More = $true }
+    }
+    for ($page = 1; $lists.checks.More -or $lists.runs.More; $page++) {
+        if ($page -gt 50) { return (& $no 'the pull request has more than 5000 checks or runs') }
+        # The server is always named: without it gh asks its default one (GH_HOST, or the only login there is).
+        $ask = @('api', 'graphql', '--hostname', $repo.HostName, '-f', "owner=$($repo.Owner)", '-f', "name=$($repo.Name)", '-F', "number=$Number")
+        foreach ($l in $lists.Values) { if ($l.After) { $ask += @('-f', "$($l.Arg)=$($l.After)") } }
+        $r = & $Gh ($ask + @('-f', "query=$query"))
+        if (-not $r.Ok) { return (& $no $r.Error) }
+        if ($r.Data.errors) { return (& $no 'GitHub answered with an error beside the data') }
+        $pr = $r.Data.data.repository.pullRequest
+        if ($null -eq $pr) { return (& $no "GitHub's answer holds no pull request #$Number") }
+        $commits = @($pr.commits.nodes)
+        if ($commits.Count -ne 1 -or $null -eq $commits[0].commit) { return (& $no "GitHub's answer has no head commit") }
+        $commit = $commits[0].commit
+        if (-not [string]::Equals([string]$commit.oid, [string]$pr.headRefOid, 'Ordinal')) { return (& $no "the last commit GitHub lists for the pull request is not its head (headRefOid)") }
+        if (-not $commit.PSObject.Properties['statusCheckRollup']) { return (& $no "GitHub's answer has no statusCheckRollup") }
+        if ($null -ne $commit.statusCheckRollup -and [string]$commit.statusCheckRollup.state -cne 'SUCCESS') { $notGreen = [string]$commit.statusCheckRollup.state }
+        if ($null -eq $first) { $first = $pr }
+        elseif (-not [string]::Equals([string]$pr.headRefOid, [string]$first.headRefOid, 'Ordinal')) { return (& $no 'the head changed while its checks were read') }
+        foreach ($k in 'checks', 'runs') {
+            $l = $lists[$k]
+            # Null is GitHub's word for a commit without any check; a list that is missing inside the rollup is not.
+            $none = $k -ceq 'checks' -and $null -eq $commit.statusCheckRollup
+            $c = if ($k -ceq 'runs') { $commit.checkSuites } elseif ($none) { [pscustomobject]@{ totalCount = 0; pageInfo = [pscustomobject]@{ hasNextPage = $false; endCursor = $null }; nodes = @() } } else { $commit.statusCheckRollup.contexts }
+            if ($c.nodes -isnot [array] -or $c.pageInfo.hasNextPage -isnot [bool] -or [string]$c.totalCount -notmatch '\A\d+\z') { return (& $no "GitHub's answer has no list of $($l.What)") }
+            if ($l.Total -lt 0) { $l.Total = [int]$c.totalCount }
+            elseif ($l.Total -ne [int]$c.totalCount) { return (& $no "the number of $($l.What) changed while they were read") }
+            if (-not $l.More) { continue }
+            foreach ($n in $c.nodes) { $l.Nodes.Add($n) }
+            $l.More = $c.pageInfo.hasNextPage
+            if ($l.More -and -not $c.pageInfo.endCursor) { return (& $no "GitHub's answer has more $($l.What), but no endCursor") }
+            if ($c.pageInfo.endCursor) { $l.After = [string]$c.pageInfo.endCursor }
+        }
+    }
+    foreach ($l in $lists.Values) { if ($l.Nodes.Count -ne $l.Total) { return (& $no "only $($l.Nodes.Count) of $($l.Total) $($l.What) could be read") } }
+    $runs = New-Object System.Collections.Generic.List[object]
+    foreach ($s in $lists.runs.Nodes) {
+        if ($null -eq $s) { return (& $no 'a check suite in the answer of GitHub is null') }
+        if (-not $s.PSObject.Properties['app'] -or -not $s.PSObject.Properties['workflowRun']) { return (& $no "GitHub's answer does not say which check suites are runs") }
+        if ($null -eq $s.workflowRun -and [string]$s.app.slug -cne 'github-actions') { continue }
+        $runs.Add([pscustomobject]@{ SuiteId = $s.databaseId; Id = $s.workflowRun.databaseId; Name = [string]$s.workflowRun.workflow.name; Status = [string]$s.status; Conclusion = [string]$s.conclusion })
+    }
+    if ($null -ne $notGreen) {
+        $s = Get-CoordCheckSummary $lists.checks.Nodes.ToArray()
+        if (-not $s.Fail.Count -and -not $s.Pending.Count) { return (& $no "GitHub calls the checks '$notGreen', but none of those read is failing or pending") }
+    }
+    $first | Add-Member -NotePropertyName statusCheckRollup -NotePropertyValue $lists.checks.Nodes.ToArray() -Force
+    return [pscustomobject]@{ Ok = $true; Pr = $first; Runs = $runs.ToArray(); Error = $null }
 }
 
 # Validates a `gh pr view` object. Returns $null when valid, else a reason.

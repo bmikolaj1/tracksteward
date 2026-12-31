@@ -111,8 +111,8 @@ if ($null -ne $ledgerRows) { Write-Line "-- ledger $ledgerPath : $(@($ledgerRows
 function Get-ShortSha([string]$Sha) { if ($Sha -and $Sha.Length -ge 12) { return $Sha.Substring(0, 12) } return $Sha }
 
 # A gh list call -> { Ok; Items; Why }. The answer must be an array whose every
-# item carries each of $Fields (statusCheckRollup as an array, headRefOid as 40
-# hex), else "gh output invalid": a missing field never reads as "no checks".
+# item carries each of $Fields (headRefOid as 40 hex), else "gh output invalid":
+# a missing field never reads as "nothing there".
 function Get-GhList {
     param([string[]]$GhArgs, [string[]]$Fields)
     $r = Invoke-CoordGhJson $GhArgs
@@ -126,19 +126,23 @@ function Get-GhList {
         if ($null -eq $i) { return $bad }
         foreach ($f in $Fields) {
             if (-not $i.PSObject.Properties[$f]) { return $bad }
-            if ($f -eq 'statusCheckRollup' -and -not ($i.statusCheckRollup -is [array])) { return $bad }
             if ($f -eq 'headRefOid' -and -not (Test-CoordSha40 ([string]$i.headRefOid))) { return $bad }
         }
     }
     return [pscustomobject]@{ Ok = $true; Items = @($r.Data); Why = $null }
 }
 
-function Format-Checks($Rollup) {
-    $s = Get-CoordCheckSummary $Rollup
+# The checks line of one PR, { Line; Failing; Unknown }, from a reading of its own (Read-CoordPrChecks): `gh pr list`
+# does not show a run that has no job yet or never started. $Head is the head the list gave.
+function Get-ChecksLine([string]$OriginUrl, [int]$Number, [string]$Head) {
+    $r = Read-CoordPrChecks $OriginUrl $Number
+    if (-not $r.Ok) { return [pscustomobject]@{ Line = "checks: unknown ($($r.Error))"; Failing = $false; Unknown = $true } }
+    $s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
     $line = "checks: $($s.Pass.Count) passed, $($s.Pending.Count) pending, $($s.Fail.Count) failing"
     if ($s.Pending.Count) { $line += "; pending: $($s.Pending -join ', ')" }
     if ($s.Fail.Count) { $line += "; failing: $($s.Fail -join ', ')" }
-    return [pscustomobject]@{ Line = $line; Summary = $s }
+    if ([string]$r.Pr.headRefOid -cne $Head) { $line += " (of the newer head $(Get-ShortSha ([string]$r.Pr.headRefOid)))" }
+    return [pscustomobject]@{ Line = $line; Failing = [bool]$s.Fail.Count; Unknown = $false }
 }
 
 # Files and conflict-preview lines for a head sha: { Lines; Outside; Preview }.
@@ -224,7 +228,7 @@ foreach ($repo in $Repos) {
 
     Write-Line "-- open PRs"
     if ($gh) {
-        $open = Get-GhList @('pr', 'list', '--repo', $originUrl, '--state', 'open', '--json', 'number,title,headRefName,headRefOid,isDraft,statusCheckRollup') @('number', 'headRefName', 'headRefOid', 'isDraft', 'statusCheckRollup')
+        $open = Get-GhList @('pr', 'list', '--repo', $originUrl, '--state', 'open', '--json', 'number,title,headRefName,headRefOid,isDraft') @('number', 'headRefName', 'headRefOid', 'isDraft')
         if (-not $open.Ok) { Write-Line "   unknown ($($open.Why))"; $attention.Add("$leaf open PRs unknown") }
         elseif ($open.Items.Count -eq 0) { Write-Line "   (none)" }
         foreach ($p in $open.Items) {
@@ -235,9 +239,10 @@ foreach ($repo in $Repos) {
             if (-not $inLedger) {
                 $pn = "PR #$($p.number)"
                 if ($null -ne $ledgerRows) { $attention.Add("$leaf $pn not in ledger") }
-                $fc = Format-Checks $p.statusCheckRollup
+                $fc = Get-ChecksLine $originUrl $p.number ([string]$p.headRefOid)
                 Write-Line "      $($fc.Line)"
-                if ($fc.Summary.Fail.Count) { $attention.Add("$leaf $pn failing") }
+                if ($fc.Failing) { $attention.Add("$leaf $pn failing") }
+                if ($fc.Unknown) { $attention.Add("$leaf $pn checks unknown") }
                 # The PR's own head (headRefOid), never a same-named origin branch:
                 # a fork PR's branch may not be on origin at all.
                 $known = Invoke-CoordGit $repo @('cat-file', '-e', "$($p.headRefOid)^{commit}")
@@ -291,7 +296,7 @@ foreach ($repo in $Repos) {
         Write-Line "   [$name] $($t.Branch) @ $(Get-ShortSha $head) ($where)"
         $failing = $false
         if ($gh) {
-            $pl = Get-GhList @('pr', 'list', '--repo', $originUrl, '--head', $t.Branch, '--state', 'all', '--json', 'number,state,headRefName,headRefOid,isDraft,statusCheckRollup') @('number', 'state', 'headRefName', 'headRefOid', 'isDraft', 'statusCheckRollup')
+            $pl = Get-GhList @('pr', 'list', '--repo', $originUrl, '--head', $t.Branch, '--state', 'all', '--json', 'number,state,headRefName,headRefOid,isDraft') @('number', 'state', 'headRefName', 'headRefOid', 'isDraft')
             if (-not $pl.Ok) { Write-Line "      PR: unknown ($($pl.Why))"; $attention.Add("$name PR unknown") }
             elseif ($pl.Items.Count -eq 0) { Write-Line "      PR: no PR yet" }
             else {
@@ -301,9 +306,10 @@ foreach ($repo in $Repos) {
                 $flag = if ($p.isDraft) { ' [DRAFT]' } else { '' }
                 $moved = if ([string]$p.headRefOid -and [string]$p.headRefOid -cne $head) { " (differs from the branch head $(Get-ShortSha $head))" } else { '' }
                 Write-Line "      PR: #$($p.number) $($p.state)$flag @ $(Get-ShortSha ([string]$p.headRefOid))$moved"
-                $fc = Format-Checks $p.statusCheckRollup
+                $fc = Get-ChecksLine $originUrl $p.number ([string]$p.headRefOid)
                 Write-Line "      $($fc.Line)"
-                if ($fc.Summary.Fail.Count) { $failing = $true }
+                if ($fc.Failing) { $failing = $true }
+                if ($fc.Unknown) { $attention.Add("$name checks unknown") }
             }
         } else { Write-Line "      PR: unknown (gh not installed)" }
         $globs = if ($t.Scope) { Split-CoordScope @($t.Scope) } else { $null }

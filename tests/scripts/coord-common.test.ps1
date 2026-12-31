@@ -356,6 +356,165 @@ Assert-Coord 'C3 a null item beside a pass still fails' ($n.Fail.Count -eq 1 -an
 $e = Get-CoordCheckSummary @()
 Assert-Coord 'C3 empty rollup -> nothing in any list' ($e.Pass.Count + $e.Pending.Count + $e.Fail.Count -eq 0)
 
+Write-Host "(C3c) one reading of a pull request: its state, its checks and its runs"
+$recJson = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\fixtures\checks\cli-15252.json'), $coordUtf8)
+$prSha = 'c' * 40
+$origin = 'https://github.com/acme/demo.git'
+# Reads PR 7 with $Answers, one per call, through a runner that keeps the arguments in $script:asked.
+function Read-Answers([string[]]$Answers, [string]$Url = $origin) {
+    $script:asked = New-Object System.Collections.Generic.List[string]
+    $script:answers = $Answers
+    return (Read-CoordPrChecks -OriginUrl $Url -Number 7 -Gh {
+            param([string[]]$GhArgs)
+            $script:asked.Add($GhArgs -join ' ')
+            $a = if ($script:asked.Count -le $script:answers.Count) { $script:answers[$script:asked.Count - 1] } else { '' }
+            if (-not $a) { return [pscustomobject]@{ Ok = $false; Data = $null; Error = "gh $($GhArgs[0]) $($GhArgs[1]) failed (exit 1)" } }
+            return [pscustomobject]@{ Ok = $true; Data = (ConvertFrom-Json -InputObject $a); Error = $null }
+        })
+}
+function Get-Verdict($R) {
+    if (-not $R.Ok) { return "COULD NOT CHECK: $($R.Error)" }
+    $s = Get-CoordCheckSummary $R.Pr.statusCheckRollup $R.Runs
+    if ($s.Fail.Count) { return 'HOLD' } elseif ($s.Pending.Count) { return 'WAIT' } elseif ($s.Pass.Count) { return 'READY' } else { return 'NONE' }
+}
+$prText = New-CoordPrJson -Number 7 -Head $prSha -HeadRef 'topic'
+function J([string]$Name, [string]$State = 'SUCCESS') { if ($State) { return (New-CoordCheckRun $Name 'COMPLETED' $State) } return (New-CoordCheckRun $Name 'IN_PROGRESS' '') }
+$lint = New-CoordRun 'Lint' @(J 'lint')
+$C = 'CANCELLED'
+$rows = @(
+    @('G1 all green, one skipped on purpose', 'READY', @($lint, (New-CoordRun 'CI' @((J 'test'), (J 'docs' 'SKIPPED'))))),
+    @('H1 a run waits, no job yet', 'WAIT', @($lint, (New-CoordRun 'CI' -Status 'QUEUED'))),
+    @('H1b a run waits for a deployment', 'WAIT', @($lint, (New-CoordRun 'CI' -Status 'WAITING'))),
+    @('H1c a run in a state nobody knows', 'WAIT', @($lint, (New-CoordRun 'CI' -Status 'SOMETHING_NEW'))),
+    @('H1d started again: the old conclusion is still there', 'WAIT', @(, (New-CoordRun 'CI' @(J 'test') -Status 'QUEUED' -Conclusion 'SUCCESS'))),
+    @('H2 a run failed to start', 'HOLD', @($lint, (New-CoordRun 'CI' -Conclusion 'STARTUP_FAILURE'))),
+    @('H3 in progress, the next job is not listed yet', 'WAIT', @(, (New-CoordRun 'CI' @(J 'build') -Status 'IN_PROGRESS'))),
+    @('C4 cancelled before it had a job, a newer run is green (strict on purpose)', 'HOLD', @((New-CoordRun 'CI' -Conclusion $C), (New-CoordRun 'CI' @(J 'test')))),
+    @('C5 cancelled before it had a job, another workflow is green', 'HOLD', @((New-CoordRun 'CI' -Conclusion $C), $lint)),
+    @('C6 ended badly, its listed jobs are green', 'HOLD', @(, (New-CoordRun 'CI' @(J 'build') -Conclusion 'FAILURE'))),
+    @('C7 a run needs approval', 'HOLD', @($lint, (New-CoordRun 'CI' -Conclusion 'ACTION_REQUIRED'))),
+    @('C7b a conclusion nobody knows', 'HOLD', @($lint, (New-CoordRun 'CI' -Conclusion 'SOMETHING_NEW'))),
+    @('S1 a skipped run without a job', 'READY', @($lint, (New-CoordRun 'CI' -Conclusion 'SKIPPED'))),
+    @('S2 only a green run without a job is no check', 'NONE', @(, (New-CoordRun 'CI'))),
+    @('X1 another app that never reports', 'READY', @($lint, (New-CoordRun -Status 'QUEUED' -App 'some-app'))),
+    # A cancelled check goes on counting as failing, whatever ran after it.
+    @('A1 cancelled, a newer green run', 'HOLD', @((New-CoordRun 'CI' @(J 'test' $C)), (New-CoordRun 'CI' @(J 'test')))),
+    @('R1b cancelled, then skipped', 'HOLD', @((New-CoordRun 'CI' @(J 'test' $C)), (New-CoordRun 'CI' @(J 'test' 'SKIPPED')))),
+    @('R2a cancelled, green, then skipped', 'HOLD', @((New-CoordRun 'CI' @(J 'test' $C)), (New-CoordRun 'CI' @(J 'test')), (New-CoordRun 'CI' @(J 'test' 'SKIPPED'))))
+)
+foreach ($row in $rows) {
+    $v = Get-Verdict (Read-Answers @(ConvertTo-CoordPrChecksJson $prText $row[2]))
+    Assert-Coord "C3c $($row[0]) -> $($row[1])" ($v -ceq $row[1]) $v
+}
+$r = Read-Answers @(ConvertTo-CoordPrChecksJson $prText @((New-CoordRun 'CI' @((J 'a' 'FAILURE'), (J 'b')))))
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c a failed job is named once, not again as its run' (($s.Fail -join ',') -ceq 'a=FAILURE') ($s.Fail -join ',')
+$r = Read-Answers @(ConvertTo-CoordPrChecksJson $prText @((New-CoordRun 'CI' @((J 'a' ''), (J 'b')))))
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c a pending job is named once, not again as its run' (($s.Pending -join ',') -ceq 'a' -and $s.ListedPending -eq 1 -and $s.Listed -eq 2) ($s.Pending -join ',')
+$one = New-CoordRun 'CI' @(J 'a' 'FAILURE'); $two = New-CoordRun 'Scan' @(J 'b') -Conclusion 'FAILURE'
+$r = Read-Answers @(ConvertTo-CoordPrChecksJson $prText @($one, $two))
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c the failed job of one run does not stand for another run' ($s.Fail.Count -eq 2 -and ($s.Fail -join ',') -match '^a=FAILURE,Scan \(run \d+\)=FAILURE\z') ($s.Fail -join ',')
+$r = Read-Answers @(ConvertTo-CoordPrChecksJson $prText @((New-CoordRun 'CI' -Status 'QUEUED')))
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c a waiting run is pending, but no listed check' ($s.Pending.Count -eq 1 -and $s.ListedPending -eq 0 -and $s.Listed -eq 0) ($s.Pending -join ',')
+$r = Read-Answers @($recJson)
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c the recorded answer: 11 checks passed, two runs failed to start, other apps are left out' ($r.Ok -and $s.Pass.Count -eq 11 -and $s.Pending.Count -eq 0 -and $s.Fail.Count -eq 2 -and ($s.Fail -join ',') -match 'STARTUP_FAILURE' -and $r.Runs.Count -eq 5) "$($r.Error) $($s.Fail -join ',')"
+Assert-Coord 'C3c ... without its runs it would read as all green (the fault)' ((Get-CoordCheckSummary $r.Pr.statusCheckRollup).Fail.Count -eq 0)
+Assert-Coord 'C3c the reading passes the same test as a gh pr view' ($null -eq (Test-CoordPrView $r.Pr -Checks -Draft)) "$(Test-CoordPrView $r.Pr -Checks -Draft)"
+Assert-Coord 'C3c one call, with the repository from the address' ($script:asked.Count -eq 1 -and $script:asked[0].StartsWith('api graphql --hostname github.com -f owner=acme -f name=demo -F number=7 ') -and -not $script:asked[0].Contains('"')) ($script:asked -join "`n")
+Assert-Coord 'C3c the question asks for all that is judged' ($script:asked[0].Contains('nodes{databaseId status conclusion app{slug} workflowRun{databaseId workflow{name}}}') -and $script:asked[0].Contains('statusCheckRollup{state contexts(') -and $script:asked[0].Contains('nodes{__typename ... on CheckRun{name status conclusion checkSuite{databaseId}} ... on StatusContext{context state}}')) $script:asked[0]
+$r = Read-Answers @((ConvertTo-CoordPrChecksJson $prText @($lint, (New-CoordRun 'CI' -Status 'QUEUED'))) -replace '"workflowRun":\{"databaseId":\d+,"workflow":\{"name":"CI"\}\}', '"workflowRun":null')
+$s = Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs
+Assert-Coord 'C3c a run GitHub does not describe counts, named by its check suite' (($s.Pending -join ',') -match '^<unnamed workflow> \(check suite \d+\)\z') "$($r.Error) $($s.Pending -join ',')"
+
+# More than one page. $Mid changes the second page.
+function New-Pages([scriptblock]$Mid = { }) {
+    $a = ConvertFrom-Json (ConvertTo-CoordPrChecksJson $prText @((New-CoordRun 'CI' @((J 'a'), (J 'b')))))
+    $b = ConvertFrom-Json (ConvertTo-CoordPrChecksJson $prText @((New-CoordRun 'Late' -Status 'QUEUED')))
+    $ca = $a.data.repository.pullRequest.commits.nodes[0].commit
+    $cb = $b.data.repository.pullRequest.commits.nodes[0].commit
+    $cb.statusCheckRollup = [pscustomobject]@{ state = 'FAILURE'; contexts = [pscustomobject]@{ totalCount = 3; pageInfo = [pscustomobject]@{ hasNextPage = $false; endCursor = $null }; nodes = @([pscustomobject](J 'late' 'FAILURE')) } }
+    $ca.statusCheckRollup.contexts.totalCount = 3
+    $ca.statusCheckRollup.contexts.pageInfo = [pscustomobject]@{ hasNextPage = $true; endCursor = 'CHK' }
+    foreach ($c in $ca, $cb) { $c.checkSuites.totalCount = 2 }
+    $ca.checkSuites.pageInfo = [pscustomobject]@{ hasNextPage = $true; endCursor = 'RUN' }
+    . $Mid
+    return @((ConvertTo-Json -InputObject $a -Depth 20 -Compress), (ConvertTo-Json -InputObject $b -Depth 20 -Compress))
+}
+$r = Read-Answers (New-Pages)
+$s = if ($r.Ok) { Get-CoordCheckSummary $r.Pr.statusCheckRollup $r.Runs }
+Assert-Coord 'C3c the second page counts, checks and runs' ($r.Ok -and ($s.Pass -join ',') -ceq 'a,b' -and ($s.Fail -join ',') -ceq 'late=FAILURE' -and ($s.Pending -join ',') -match '^Late \(run ') "$($r.Error) $($script:asked -join "`n")"
+Assert-Coord 'C3c the second page is asked for where the first ended' ($script:asked.Count -eq 2 -and $script:asked[1].Contains('checksAfter=CHK') -and $script:asked[1].Contains('runsAfter=RUN')) ($script:asked -join "`n")
+$onlyChecks = New-Pages { $ca.checkSuites.totalCount = 1; $cb.checkSuites.totalCount = 1; $ca.checkSuites.pageInfo.hasNextPage = $false }
+$r = Read-Answers $onlyChecks
+Assert-Coord 'C3c a list that ended is not read twice' ($r.Ok -and $r.Runs.Count -eq 1 -and @($r.Pr.statusCheckRollup).Count -eq 3) "$($r.Error)"
+$bad = @(
+    @('the head moved between two pages', (New-Pages { $b.data.repository.pullRequest.headRefOid = 'd' * 40; $cb.oid = 'd' * 40 }), 'changed while'),
+    @('fewer checks came than GitHub counts', (New-Pages { $cb.statusCheckRollup.contexts.nodes = @() }), 'of 3 checks'),
+    @('fewer runs came than GitHub counts', (New-Pages { $cb.checkSuites.nodes = @() }), 'of 2 check suites'),
+    @('the count changed between two pages', (New-Pages { $cb.statusCheckRollup.contexts.totalCount = 4 }), 'changed while'),
+    @('a failing check slipped between the pages', (New-Pages { $cb.statusCheckRollup.contexts.nodes[0].conclusion = 'SUCCESS' }), "calls the checks 'FAILURE'"),
+    @('the same, and only the first page still knew', (New-Pages { $ca.statusCheckRollup.state = 'FAILURE'; $cb.statusCheckRollup.state = 'SUCCESS'; $cb.statusCheckRollup.contexts.nodes[0].conclusion = 'SUCCESS' }), "calls the checks 'FAILURE'"),
+    @('the second page fails', @((New-Pages)[0]), 'gh api graphql failed'),
+    @('a next page without a place to go on', (New-Pages { $ca.checkSuites.pageInfo.endCursor = $null }), 'endCursor')
+)
+foreach ($b1 in $bad) {
+    $r = Read-Answers $b1[1]
+    Assert-Coord "C3c $($b1[0]): could not check" (-not $r.Ok -and $null -eq $r.Pr -and ([string]$r.Error).Contains($b1[2])) "$($r.Ok) $($r.Error)"
+}
+$full = ConvertTo-CoordPrChecksJson $prText @($lint)
+function Edit-Answer([scriptblock]$Do) { $a = ConvertFrom-Json $full; $pr = $a.data.repository.pullRequest; $c = $pr.commits.nodes[0].commit; . $Do; return (ConvertTo-Json -InputObject $a -Depth 20 -Compress) }
+$bad = @(
+    @('gh fails', '', 'gh api graphql failed'),
+    @('GitHub reports an error beside the data', (Edit-Answer { $a | Add-Member errors @([pscustomobject]@{ message = 'x' }) }), 'error'),
+    @('no such pull request', '{"data":{"repository":{"pullRequest":null}}}', 'no pull request'),
+    @('no repository', '{"data":{"repository":null}}', 'no pull request'),
+    @('no commit', (Edit-Answer { $pr.commits.nodes = @() }), 'no head commit'),
+    @('the commit is not the head', (Edit-Answer { $c.oid = 'd' * 40 }), 'not its head'),
+    @('the runs are missing', (Edit-Answer { $c.checkSuites = $null }), 'check suites'),
+    @('a count that is no number', (Edit-Answer { $c.statusCheckRollup.contexts.totalCount = $null; $c.statusCheckRollup.contexts.nodes = @() }), 'no list of checks'),
+    @('no word on whether there is a next page', (Edit-Answer { $c.statusCheckRollup.contexts.pageInfo.hasNextPage = $null }), 'no list of checks'),
+    @('the runs are no list', (Edit-Answer { $c.checkSuites.nodes = $c.checkSuites.nodes[0] }), 'no list of check suites'),
+    @('an answer without the field that says what is a run', ($full -replace ',"workflowRun":\{[^}]*\}\}', ''), 'which check suites are runs'),
+    @('an answer without the app', ($full -replace ',"app":\{[^}]*\}', ''), 'which check suites are runs'),
+    @('an answer without the combined state', ($full -replace '"state":"SUCCESS","contexts"', '"contexts"'), 'none of those read'),
+    @('a run is null', (Edit-Answer { $c.checkSuites.nodes = @($null) }), 'check suite'),
+    @('the checks are missing', (Edit-Answer { $c.PSObject.Properties.Remove('statusCheckRollup') }), 'statusCheckRollup'),
+    @('the list of checks is missing', (Edit-Answer { $c.statusCheckRollup.contexts = $null }), 'checks')
+)
+foreach ($b1 in $bad) {
+    $r = Read-Answers @($b1[1])
+    Assert-Coord "C3c $($b1[0]): could not check" (-not $r.Ok -and $null -eq $r.Pr -and ([string]$r.Error).Contains($b1[2])) "$($r.Ok) $($r.Error)"
+}
+$endless = Edit-Answer { $c.statusCheckRollup.contexts.pageInfo = [pscustomobject]@{ hasNextPage = $true; endCursor = 'CHK' } }
+$r = Read-Answers (@($endless) * 60)
+Assert-Coord 'C3c a list without an end is given up after 50 pages' (-not $r.Ok -and $script:asked.Count -eq 50 -and ([string]$r.Error).Contains('more than 5000')) "$($r.Ok) $($script:asked.Count) $($r.Error)"
+$r = Read-Answers @(Edit-Answer { $c.statusCheckRollup.contexts.nodes = @($null) })
+Assert-Coord 'C3c a null check is a failing one, as in gh pr view' ($r.Ok -and (Get-Verdict $r) -ceq 'HOLD') "$($r.Error)"
+
+Write-Host "(C3d) owner and name of a repository from the address of its origin"
+$ghAnswer = '{"name":"demo","owner":{"login":"acme"},"url":"https://git.example.com/acme/demo"}'
+foreach ($u in 'https://github.com/acme/demo.git', 'https://github.com/acme/demo', 'https://github.com/acme/demo/', 'git@github.com:acme/demo.git', 'ssh://git@github.com/acme/demo.git') {
+    $r = Read-Answers @($full) $u
+    Assert-Coord "C3d $u is read without a call" ($r.Ok -and $script:asked.Count -eq 1 -and $script:asked[0].StartsWith('api graphql --hostname github.com -f owner=acme -f name=demo ')) ($script:asked -join "`n")
+}
+foreach ($u in 'ssh://git@git.example.com/acme/demo.git', 'https://git.example.com/acme/demo.git', 'C:\somewhere\demo.git', 'https://github.com.example.com/acme/demo') {
+    $r = Read-Answers @($ghAnswer, $full) $u
+    Assert-Coord "C3d $u is asked of gh, and so is its server" ($r.Ok -and $script:asked.Count -eq 2 -and $script:asked[0].StartsWith("repo view $u ") -and $script:asked[1].StartsWith('api graphql --hostname git.example.com -f owner=acme -f name=demo ')) ($script:asked -join "`n")
+}
+$r = Read-Answers @($ghAnswer.Replace('example.com/', 'example.com:8443/'), $full) 'https://git.example.com:8443/acme/demo.git'
+Assert-Coord 'C3d a port is left out: gh takes a server without one' ($r.Ok -and $script:asked[1].StartsWith('api graphql --hostname git.example.com -f ')) ($script:asked -join "`n")
+foreach ($a in '', '{"name":"demo"}', '{"name":"demo","owner":{"login":"acme"},"url":"ftp://x"}', '[]') {
+    $r = Read-Answers @($a, $full) 'https://git.example.com/acme/demo.git'
+    Assert-Coord "C3d an answer that does not name it ('$a'): could not check" (-not $r.Ok -and ([string]$r.Error).Contains('gh repo view')) "$($r.Ok) $($r.Error)"
+}
+
+$r = Read-Answers @($ghAnswer, $full) 'demo'
+Assert-Coord 'C3d an address without an owner is not asked of gh, which would take the user for it' (-not $r.Ok -and $script:asked.Count -eq 0) "$($r.Ok) $($script:asked -join "`n")"
+
 # Text other people wrote (a check, file or branch name, a title) is printed on one line.
 $lsep = [string][char]0x2028
 $rlo = [string][char]0x202E

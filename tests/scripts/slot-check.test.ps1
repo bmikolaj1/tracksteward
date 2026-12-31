@@ -77,6 +77,10 @@
 #        which cannot be handed to git here, is not checked
 #   S23  a moved submodule outside the scope -> HOLD naming it, also when
 #        .gitmodules or the config tells git to ignore it; in scope -> READY
+#   S24  a run of GitHub Actions counts, not only its jobs: waiting without a job, or in progress with green
+#        jobs -> WAIT; failed to start, needs approval, cancelled before a job, or ended badly with green jobs ->
+#        HOLD naming it; a hidden waiting run does not turn BLOCKED into WAIT; an empty check list with a waiting run
+#        is never READY, and a green run without a job is no passed check; a recorded answer; head, state and checks come from one reading, and gh is asked for them once
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\slot-check.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -113,11 +117,11 @@ $green = @((New-CoordCheckRun 'build'), (New-CoordStatusContext 'ci/lint'))
 $scopeAll = '"docs/**,src/**"'
 
 function Invoke-Slot {
-    param([int]$Pr, [string]$Json, [string]$Scope = $scopeAll, [int]$GhExit = 0, [string]$Extra = '')
+    param([int]$Pr, [string]$Json, [string]$Scope = $scopeAll, [int]$GhExit = 0, [string]$Extra = '', [object[]]$Runs = @())
     $a = "-Pr $Pr"
     if ($Scope) { $a += " -Scope $Scope" }
     if ($Extra) { $a += " $Extra" }
-    $rules = @((New-CoordRule "^pr view $Pr\b" $Json $GhExit))
+    $rules = New-CoordPrChecksRules $Pr $Json $Runs $GhExit
     return (Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fx.Launch -ScriptArgs $a -Rules $rules -ScriptPath $ScriptPath)
 }
 
@@ -252,7 +256,7 @@ $coord = New-CoordFixture $root 'coord'
 $coordLedger = Join-Path $coord.Launch ('.claude\coordination\' + [DateTime]::Now.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) + '.md')
 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $coordLedger))
 [System.IO.File]::WriteAllText($coordLedger, "## Tracks`n| Track | Repo | Branch | Scope |`n|---|---|---|---|`n| A | $launchFull | feat | docs/**, src/** |`n", $coordUtf8)
-$rules = @((New-CoordRule '^pr view 7\b' (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green)))
+$rules = (New-CoordPrChecksRules 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green))
 $r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $coord.Launch -ScriptArgs "-Pr 7 -Repo `"$($fx.Launch)`"" -Rules $rules -ScriptPath $ScriptPath
 Assert-Verdict 'S10g-ledger-in-coordinator-checkout' $r 'READY' 7 $feat
 # S10h: a folder-name-only Repo cell is not used by slot-check.
@@ -311,11 +315,11 @@ Publish-CoordPullRef $bhx 30 $stale
 $adv = New-CoordBranch $bhx 'adv' -Write @{ 'docs/adv.md' = "adv`n" }
 $advMain = Merge-CoordIntoMain $bhx $adv
 $staleJson = New-CoordPrJson -Number 30 -Head $stale -HeadRef 'stale' -Checks $green
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 30 -Scope "docs/**"' -Rules @((New-CoordRule '^pr view 30\b' $staleJson)) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 30 -Scope "docs/**"' -Rules (New-CoordPrChecksRules 30 $staleJson) -ScriptPath $ScriptPath
 Assert-Verdict 'S16a-behind-main' $r 'WAIT' 30 $stale @('does not contain origin/main', $advMain, 'behind; update the branch and re-run CI')
 $fresh = New-CoordBranch $bhx 'fresh' -Write @{ 'docs/f.md' = "f`n" }
 Publish-CoordPullRef $bhx 31 $fresh
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**"' -Rules @((New-CoordRule '^pr view 31\b' (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green))) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**"' -Rules (New-CoordPrChecksRules 31 (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green)) -ScriptPath $ScriptPath
 Assert-Verdict 'S16b-contains-main' $r 'READY' 31 $fresh @() @('does not contain')
 
 # S16c: a git failure in the ancestry check (exit 128 from a git shim that fails
@@ -325,7 +329,7 @@ $shimDir = Join-Path $root 'gitshim'
 $realGit = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 # A .ps1 shim, not .cmd: cmd would eat the ^ of `<ref>^{commit}` in the arguments.
 [System.IO.File]::WriteAllText((Join-Path $shimDir 'git.ps1'), "if (`$args -contains '--is-ancestor') { exit 128 }`r`n& '$realGit' @args`r`nexit `$LASTEXITCODE`r`n", $coordUtf8)
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**"' -Rules @((New-CoordRule '^pr view 31\b' (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green))) -ExtraEnv @{ PATH = "$shimDir;$coordStubDir;$env:PATH" } -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**"' -Rules (New-CoordPrChecksRules 31 (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green)) -ExtraEnv @{ PATH = "$shimDir;$coordStubDir;$env:PATH" } -ScriptPath $ScriptPath
 Assert-CouldNotCheck 'S16c-is-ancestor-fails' $r 'is-ancestor'
 
 Write-Host "(S17) the PR's base must be the expected one (-Base, default main)"
@@ -333,17 +337,17 @@ $rel = New-CoordBranch $bhx 'release' -Write @{ 'docs/rel.md' = "rel`n" }
 $relfeat = New-CoordBranch $bhx 'relfeat' -From 'origin/release' -Write @{ 'docs/rf.md' = "rf`n" }
 Publish-CoordPullRef $bhx 32 $relfeat
 $relJson = New-CoordPrJson -Number 32 -Head $relfeat -HeadRef 'relfeat' -Base 'release' -Checks $green
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 32 -Scope "docs/**"' -Rules @((New-CoordRule '^pr view 32\b' $relJson)) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 32 -Scope "docs/**"' -Rules (New-CoordPrChecksRules 32 $relJson) -ScriptPath $ScriptPath
 Assert-Verdict 'S17a-base-release' $r 'HOLD' 32 $relfeat @('base is release, not main')
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 32 -Scope "docs/**" -Base release' -Rules @((New-CoordRule '^pr view 32\b' $relJson)) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 32 -Scope "docs/**" -Base release' -Rules (New-CoordPrChecksRules 32 $relJson) -ScriptPath $ScriptPath
 Assert-Verdict 'S17b-base-release-expected' $r 'READY' 32 $relfeat @() @('base is')
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**" -Base release' -Rules @((New-CoordRule '^pr view 31\b' (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green))) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $bhx.Launch -ScriptArgs '-Pr 31 -Scope "docs/**" -Base release' -Rules (New-CoordPrChecksRules 31 (New-CoordPrJson -Number 31 -Head $fresh -HeadRef 'fresh' -Checks $green)) -ScriptPath $ScriptPath
 Assert-Verdict 'S17c-main-pr-expected-release' $r 'HOLD' 31 $fresh @('base is main, not release')
 
 Write-Host "(S18) mergeStateStatus"
 $ok = New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green
 $r = Invoke-Slot 7 $ok
-Assert-Coord 'S18 gh is asked for mergeStateStatus' (@($r.Calls | Where-Object { $_ -match '--json \S*\bmergeStateStatus\b' }).Count -ge 1) ($r.Calls -join "`n")
+Assert-Coord 'S18 GitHub is asked for mergeStateStatus' (@($r.Calls | Where-Object { $_ -match '^ARGS=api graphql .*\bmergeStateStatus\b' }).Count -eq 1) ($r.Calls -join "`n")
 foreach ($st in 'CLEAN', 'HAS_HOOKS', 'UNSTABLE') {
     $r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green -MergeState $st)
     Assert-Verdict "S18-$st" $r 'READY' 7 $feat
@@ -392,7 +396,7 @@ $fhDir = Join-Path (Get-CoordGitOut $fhx.Launch @('rev-parse', '--absolute-git-d
 Remove-Item -LiteralPath $fhDir -Force -ErrorAction SilentlyContinue
 [void][IO.Directory]::CreateDirectory($fhDir)
 [System.IO.File]::WriteAllText((Join-Path $fhDir 'keep'), "x`n", $coordUtf8)
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fhx.Launch -ScriptArgs '-Pr 33 -Scope "docs/**"' -Rules @((New-CoordRule '^pr view 33\b' (New-CoordPrJson -Number 33 -Head $fhf -HeadRef 'fhf' -Checks $green))) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fhx.Launch -ScriptArgs '-Pr 33 -Scope "docs/**"' -Rules (New-CoordPrChecksRules 33 (New-CoordPrJson -Number 33 -Head $fhf -HeadRef 'fhf' -Checks $green)) -ScriptPath $ScriptPath
 Assert-Verdict 'S19a-no-FETCH_HEAD' $r 'READY' 33 $fhf
 foreach ($pair in @(@('fx', $fx.Launch), @('bhx', $bhx.Launch), @('fhx', $fhx.Launch))) {
     $left = Get-CoordGitOut $pair[1] @('for-each-ref', '--format=%(refname)', 'refs/tracksteward/')
@@ -418,7 +422,7 @@ function Invoke-Ci {
     param([string]$Json = $noChecks, [string]$Extra = '', [string]$Scope = '"docs/**"')
     $a = "-Pr 40 -Scope $Scope"
     if ($Extra) { $a += " $Extra" }
-    return (Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $cix.Launch -ScriptArgs $a -Rules @((New-CoordRule '^pr view 40\b' $Json)) -ScriptPath $ScriptPath)
+    return (Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $cix.Launch -ScriptArgs $a -Rules (New-CoordPrChecksRules 40 $Json) -ScriptPath $ScriptPath)
 }
 
 # C1: -Ci, no ledger at all.
@@ -574,10 +578,10 @@ if ($cm.Success) {
 $coordFx = New-CoordFixture $root 'cixcoord'
 $coordLedgerPath = Join-Path $coordFx.Launch ".claude\coordination\$today.md"
 Set-BaseLedger $coordLedgerPath $ciHead @("| $($cix.Launch) | abc1234 | none | none | 10:00 |")
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $coordFx.Launch -ScriptArgs "-Pr 40 -Scope `"docs/**`" -Repo `"$($cix.Launch)`"" -Rules @((New-CoordRule '^pr view 40\b' $noChecks)) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $coordFx.Launch -ScriptArgs "-Pr 40 -Scope `"docs/**`" -Repo `"$($cix.Launch)`"" -Rules (New-CoordPrChecksRules 40 $noChecks) -ScriptPath $ScriptPath
 Assert-Verdict 'C8a-the-coordinators-ledger-by-default' $r 'READY' 40 $cif @('no checks reported (CI: none)')
 Remove-Item -LiteralPath $cixLedger -Force
-$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $cix.Launch -ScriptArgs "-Pr 40 -Scope `"docs/**`" -Ledger `"$coordLedgerPath`"" -Rules @((New-CoordRule '^pr view 40\b' $noChecks)) -ScriptPath $ScriptPath
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $cix.Launch -ScriptArgs "-Pr 40 -Scope `"docs/**`" -Ledger `"$coordLedgerPath`"" -Rules (New-CoordPrChecksRules 40 $noChecks) -ScriptPath $ScriptPath
 Assert-Verdict 'C8b--Ledger-names-it' $r 'READY' 40 $cif @('no checks reported (CI: none)')
 
 Write-Host "(S20) names that hold a line feed"
@@ -646,6 +650,7 @@ Assert-Verdict 'S22-backslash' $r 'HOLD' 23 $bsHead @('OUT: src\sub/evil.md')
 $r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Base 'ma"in' -Checks $green)
 Assert-CouldNotCheck 'S22-quote-base' $r 'double quote'
 
+$fx1 = $fx
 Write-Host "(S23) a moved submodule is a changed file, also when git is told to ignore it"
 foreach ($by in $coordSubmoduleIgnored) {
     $fx = New-CoordSubmoduleFixture $root "sub-$by" $by
@@ -656,6 +661,44 @@ foreach ($by in $coordSubmoduleIgnored) {
 }
 $r = Invoke-Slot 24 $subPr -Scope '"in.txt,sub"'
 Assert-Verdict 'S23-in (the submodule is in scope)' $r 'READY' 24 $fx.Bump
+
+Write-Host "(S24) runs whose jobs are not in the list of checks"
+$fx = $fx1
+$lint = New-CoordRun 'Lint' @(New-CoordCheckRun 'lint')
+$bare = New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat'
+$r = Invoke-Slot 7 $bare -Runs @($lint)
+Assert-Verdict 'S24a all runs green' $r 'READY' 7 $feat @('checks: 1 passed, 0 pending, 0 failing')
+$asked = @($r.Calls | Where-Object { $_ -match '^ARGS=(api|pr) ' })
+Assert-Coord 'S24b head, state and checks come from one call' ($asked.Count -eq 1 -and $asked[0].StartsWith('ARGS=api graphql ')) ($r.Calls -join "`n")
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Tests' -Status 'QUEUED'))
+Assert-Verdict 'S24c a run waits and has no job yet' $r 'WAIT' 7 $feat @('pending: Tests (run ')
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Tests' @(New-CoordCheckRun 'build') -Status 'IN_PROGRESS'))
+Assert-Verdict 'S24d in progress, its jobs so far are green' $r 'WAIT' 7 $feat @('pending: Tests (run ')
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Scan' -Conclusion 'STARTUP_FAILURE'))
+Assert-Verdict 'S24e a run failed to start' $r 'HOLD' 7 $feat @('failing: Scan (run ', 'STARTUP_FAILURE')
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Deploy' -Conclusion 'ACTION_REQUIRED'))
+Assert-Verdict 'S24l a run needs approval' $r 'HOLD' 7 $feat @('failing: Deploy (run ', 'ACTION_REQUIRED')
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Tests' -Conclusion 'CANCELLED'))
+Assert-Verdict 'S24m a run was cancelled before it had a job' $r 'HOLD' 7 $feat @('failing: Tests (run ', 'CANCELLED')
+$r = Invoke-Slot 7 $bare -Runs @($lint, (New-CoordRun 'Tests' @(New-CoordCheckRun 'build') -Conclusion 'FAILURE'))
+Assert-Verdict 'S24n a run ended badly, its listed jobs are green' $r 'HOLD' 7 $feat @('failing: Tests (run ', '=FAILURE', 'checks: 2 passed')
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -MergeState 'BLOCKED') -Runs @($lint, (New-CoordRun 'Tests' -Status 'QUEUED'))
+Assert-Verdict 'S24f BLOCKED with only a hidden run waiting stays HOLD' $r 'HOLD' 7 $feat @('branch protection blocks the merge') @('while checks are pending')
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -MergeState 'BLOCKED') -Runs @((New-CoordRun 'Lint' @(New-CoordCheckRun 'lint' 'IN_PROGRESS' '')), (New-CoordRun 'Scan' -Conclusion 'STARTUP_FAILURE'))
+Assert-Verdict 'S24g BLOCKED, a job pending and a run that failed to start' $r 'HOLD' 7 $feat @('branch protection blocks the merge', 'failing: Scan') @('while checks are pending')
+$r = Invoke-Slot 7 $bare -Runs @(New-CoordRun 'Tests' -Status 'QUEUED') -Extra '-Ci none'
+Assert-Verdict 'S24h no check at all, one run waits, CI recorded as none' $r 'WAIT' 7 $feat @('pending: Tests')
+$r = Invoke-Slot 7 $bare -Runs @(New-CoordRun 'Tests' -Status 'QUEUED') -Extra '-Ci yes'
+Assert-Verdict 'S24o a waiting run without a job is no listed check' $r 'WAIT' 7 $feat @('pending: Tests', 'no checks reported')
+$r = Invoke-Slot 7 $bare -Runs @(New-CoordRun 'Tests') -Extra '-Ci yes'
+Assert-Verdict 'S24i a green run without a job is no passed check' $r 'WAIT' 7 $feat @('no checks reported', 'checks: 0 passed')
+$recorded = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\fixtures\checks\cli-15252.json'), $coordUtf8)
+$recHead = [regex]::Match($recorded, '"headRefOid":"([0-9a-f]{40})"').Groups[1].Value
+$recorded = $recorded.Replace($recHead, $feat)
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fx.Launch -ScriptArgs "-Pr 7 -Scope $scopeAll" -Rules @((New-CoordPrChecksRules 7 $bare)[0], (New-CoordRule '^api graphql ' $recorded)) -ScriptPath $ScriptPath
+Assert-Verdict 'S24j a recorded answer: 11 green checks, two runs that never started' $r 'HOLD' 7 $feat @('checks: 11 passed, 0 pending, 2 failing', 'STARTUP_FAILURE', 'mergeStateStatus: CLEAN')
+$r = Invoke-CoordScript -Name 'slot-check.ps1' -Cwd $fx.Launch -ScriptArgs "-Pr 7 -Scope $scopeAll" -Rules @(, (New-CoordPrChecksRules 7 $bare)[1]) -ScriptPath $ScriptPath
+Assert-CouldNotCheck 'S24k whose repository it is cannot be read' $r 'gh repo view'
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""

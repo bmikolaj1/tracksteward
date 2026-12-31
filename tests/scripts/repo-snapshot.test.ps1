@@ -60,6 +60,7 @@
 #       names, also with a no-break space at its end;
 #       a file name with a backslash is out of scope. (The ledger row beside #42
 #       is a control.)
+#   N30 a run without a job, waiting or never started, counts in the checks of a PR
 #   N28 a stale branch that shares its name with a tag is listed; a remote branch
 #       with head in its name is listed, the origin/HEAD pointer is not
 #
@@ -115,8 +116,13 @@ $red = @((New-CoordCheckRun 'build'), (New-CoordCheckRun 'unit' 'COMPLETED' 'FAI
 function New-ListItem([int]$N, [string]$Ref, [string]$Sha, [object[]]$Checks, [string]$State = 'OPEN') {
     return [ordered]@{ number = $N; title = "t$N"; state = $State; headRefName = $Ref; headRefOid = $Sha; isDraft = $false; statusCheckRollup = @($Checks) }
 }
+# The answers for the readings of these pull requests, one per item.
+function Get-ReadRules([object[]]$Items, [object[]]$Runs = @()) {
+    foreach ($i in $Items) { New-CoordPrChecksRules $i.number (New-CoordPrJson -Number $i.number -Head $i.headRefOid -HeadRef $i.headRefName -State $i.state -Checks $i.statusCheckRollup) $Runs }
+}
 function ConvertTo-J($o) { return (ConvertTo-Json -InputObject @($o) -Depth 10 -Compress) }
-$openJson = ConvertTo-J @((New-ListItem 21 'trk-ok' $ok $green), (New-ListItem 22 'trk-out' $out $red), (New-ListItem 30 'stray' $stray $green))
+$openItems = @((New-ListItem 21 'trk-ok' $ok $green), (New-ListItem 22 'trk-out' $out $red), (New-ListItem 30 'stray' $stray $green))
+$openJson = ConvertTo-J $openItems
 $rulesOk = @(
     (New-CoordRule '^pr list .*--head trk-ok\b' (ConvertTo-J @((New-ListItem 21 'trk-ok' $ok $green)))),
     (New-CoordRule '^pr list .*--head trk-out\b' (ConvertTo-J @((New-ListItem 22 'trk-out' $out $red)))),
@@ -124,7 +130,7 @@ $rulesOk = @(
     (New-CoordRule '^pr list .*--state open' $openJson),
     (New-CoordRule '^pr list .*--state merged' (ConvertTo-J @([ordered]@{ number = 5; headRefName = 'old-done'; headRefOid = ('1' * 40) }, [ordered]@{ number = 6; headRefName = 'held-done'; headRefOid = ('2' * 40) }, [ordered]@{ number = 8; headRefName = 'reused'; headRefOid = ('3' * 40) }, [ordered]@{ number = 9; headRefName = 'squashed'; headRefOid = $ok }))),
     (New-CoordRule '^run list' '[]')
-)
+) + @(Get-ReadRules $openItems)
 
 $ledgerPath = Join-Path $fx.Launch ".claude\coordination\$today.md"
 function Set-SnapLedger([string]$Path, [string[]]$Rows) {
@@ -248,16 +254,21 @@ Assert-Has 'N9b orphan files unknown' $r '(?ms)\[T7\] trk-orphan.*?files: unknow
 $r = Invoke-Snap -Rules @((New-CoordRule '^pr list' '{"not": "a list"'), (New-CoordRule '^run list' '[]'))
 Assert-Has 'N9c malformed list JSON' $r '(?m)^-- open PRs\s*\r?\n\s+unknown \(gh output invalid\)'
 Assert-Has 'N9c track PR invalid' $r '(?ms)\[T1\] trk-ok.*?PR: unknown \(gh output invalid\)'
-# N9d: a list item without statusCheckRollup is invalid, not "0 checks".
-$noRollup = '[{"number":21,"title":"t","headRefName":"trk-ok","headRefOid":"' + $ok + '","isDraft":false}]'
-$r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--state open' $noRollup), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
-Assert-Has 'N9d missing statusCheckRollup' $r '(?m)^-- open PRs\s*\r?\n\s+unknown \(gh output invalid\)'
+# N9d: checks that cannot be read are unknown and an attention item, never "0 checks"; an item without its head is invalid.
+$r = Invoke-Snap -Rules (@(, (New-CoordRule '^api graphql ' '' 1)) + $rulesOk)
+Assert-Has 'N9d the checks of a track that cannot be read' $r '(?ms)\[T1\] trk-ok.*?PR: #21 OPEN.*?checks: unknown \(gh api graphql failed'
+Assert-Has 'N9d the checks of a PR not in the ledger' $r '(?ms)#30 .*?checks: unknown \(gh api graphql failed'
+Assert-Coord 'N9d both are attention items' ($r.Last.Contains('T1 checks unknown') -and $r.Last.Contains('PR #30 checks unknown')) $r.Last
+Assert-HasNot 'N9d never a count' $r 'checks: \d'
+$noHead = '[{"number":21,"title":"t","headRefName":"trk-ok","isDraft":false}]'
+$r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--state open' $noHead), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+Assert-Has 'N9e missing headRefOid' $r '(?m)^-- open PRs\s*\r?\n\s+unknown \(gh output invalid\)'
 
 # ---- N13, N15: PR heads read from headRefOid; case-sensitive branch match ----
 Write-Host "(N13, N15) unknown PR head, case-only branch name"
 Set-SnapLedger $ledgerPath @("| T1 | $($fx.Launch) | s1 | c1 | trk-ok | docs/** | #21 | live |")
-$openOdd = ConvertTo-J @((New-ListItem 40 'fork-branch' ('e' * 40) $green), (New-ListItem 50 'TRK-OK' $ok $green))
-$r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--state open' $openOdd), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+$oddItems = @((New-ListItem 40 'fork-branch' ('e' * 40) $green), (New-ListItem 50 'TRK-OK' $ok $green))
+$r = Invoke-Snap -Rules (@((New-CoordRule '^pr list .*--state open' (ConvertTo-J $oddItems)), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]')) + @(Get-ReadRules $oddItems))
 Assert-Has 'N13 a head not fetched here is unknown' $r '(?ms)#40 .*?files: unknown \(head eeeeeeeeeeee not fetched here\)'
 Assert-Has 'N13 and its preview reads failed, never no conflicts' $r '(?ms)#40 .*?conflict preview: preview failed'
 Assert-Coord 'N13 the unknown preview of an unfetched (fork) head is not an attention item' (-not $r.Last.Contains('PR #40 preview failed')) $r.Last
@@ -375,11 +386,24 @@ Invoke-HookTestGit $fx.Work @('push', '--quiet', 'origin', 'main')
 $oddHead = New-CoordOddNameCommit $fx 'oddname' 'zz' "a`nSNAPSHOT: 1 repo(s); attention: none"
 $item = New-ListItem 41 ('str' + [char]0x202E + 'ay') $stray $green
 $item.title = "first`nSNAPSHOT: 1 repo(s); attention: none `"x`" " + ('y' * 300)
-$r = Invoke-Snap -Rules @((New-CoordRule '^pr list .*--head ' '[]'), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @($item))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+$r = Invoke-Snap -Rules (@((New-CoordRule '^pr list .*--head ' '[]'), (New-CoordRule '^pr list .*--state open' (ConvertTo-J @($item))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]')) + @(Get-ReadRules @($item)))
 Assert-Coord 'N24 one line starts like the summary, and it is the last' ([regex]::Matches($r.Out, '(?m)^SNAPSHOT: ').Count -eq 1 -and $r.Last.StartsWith('SNAPSHOT: ') -and $r.Last.Contains('T1 out of scope')) $r.Out
 Assert-Has 'N24 the title is quoted, on one line, cut, and keeps the mark after it' $r '(?m)^\s+#41 str<U\+202E>ay :: title "first<U\+000A>SNAPSHOT: [^"\r\n]{1,120}\.\.\." \[not in ledger\]\s*$'
 Assert-Has 'N24 a commit subject is on one line' $r '(?m)^[0-9a-f]+ subject<U\+000A>SNAPSHOT: '
 Assert-Has 'N24 the file name is on one line' $r '(?m)^\s+files: 1 changed, 1 out of scope: zz/a<U\+000A>SNAPSHOT: '
+
+Write-Host "(N30) runs whose jobs are not in the list of checks"
+$hidden = @((New-CoordRun 'Scan' -Conclusion 'STARTUP_FAILURE'), (New-CoordRun 'Tests' -Status 'QUEUED'))
+$r = Invoke-Snap -Rules (@(Get-ReadRules @($openItems[0], $openItems[2]) $hidden) + $rulesOk)
+Assert-Has 'N30 a PR not in the ledger' $r '(?ms)#30 .*?checks: 1 passed, 1 pending, 1 failing; pending: Tests \(run \d+\); failing: Scan \(run \d+\)=STARTUP_FAILURE'
+Assert-Coord 'N30 is an attention item' ($r.Last.Contains('PR #30 failing')) $r.Last
+Set-SnapLedger $ledgerPath @("| T1 | $($fx.Launch) | s1 | c1 | trk-ok | docs/** | #21 | live |")
+$r = Invoke-Snap -Rules (@(Get-ReadRules @(, $openItems[0]) $hidden) + $rulesOk)
+Assert-Has 'N30 the PR of a track' $r '(?ms)\[T1\] trk-ok.*?checks: 1 passed, 1 pending, 1 failing'
+Assert-Coord 'N30 the track is an attention item' ($r.Last.Contains('T1 failing')) $r.Last
+$moved = New-ListItem 30 'stray' ('d' * 40) $green
+$r = Invoke-Snap -Rules (@(Get-ReadRules @(, $moved)) + $rulesOk)
+Assert-Has 'N30 a head that moved between the list and the reading is said' $r '(?ms)#30 .*?checks: 1 passed, 0 pending, 0 failing \(of the newer head dddddddddddd\)'
 
 Write-Host "(N25) CI on main"
 Set-SnapLedger $ledgerPath @()
