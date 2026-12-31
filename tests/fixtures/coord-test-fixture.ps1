@@ -191,6 +191,61 @@ function New-CoordPrJson {
     return (ConvertTo-Json -InputObject $o -Depth 10 -Compress)
 }
 
+# One GitHub Actions run of a pull request's head commit, for ConvertTo-CoordPrChecksJson. $Jobs are the checks it
+# has so far (New-CoordCheckRun); none is a run without a job. Status and conclusion follow from the jobs, unless
+# given. -App: another app than GitHub Actions, which has no workflow run.
+$script:coordRunId = 1000
+function New-CoordRun {
+    param([string]$Name = 'CI', [object[]]$Jobs = @(), [string]$Status = '', [string]$Conclusion = '', [string]$App = '')
+    $script:coordRunId++
+    if (-not $Status) { $Status = if (@($Jobs | Where-Object { $_.status -ne 'COMPLETED' }).Count) { 'IN_PROGRESS' } else { 'COMPLETED' } }
+    if (-not $Conclusion -and $Status -eq 'COMPLETED') {
+        $bad = @($Jobs | Where-Object { @('SUCCESS', 'NEUTRAL', 'SKIPPED') -notcontains $_.conclusion } | ForEach-Object { $_.conclusion })
+        $Conclusion = if ($bad -contains 'FAILURE') { 'FAILURE' } elseif ($bad.Count) { $bad[0] } elseif ($Jobs.Count -and -not @($Jobs | Where-Object { $_.conclusion -ne 'SKIPPED' }).Count) { 'SKIPPED' } else { 'SUCCESS' }
+    }
+    return [pscustomobject]@{ Id = $script:coordRunId; Name = $Name; Jobs = @($Jobs); Status = $Status; Conclusion = $Conclusion; App = $App }
+}
+
+# GitHub's GraphQL answer to Read-CoordPrChecks, from a `gh pr view` text (New-CoordPrJson) and a list of runs, so that
+# the checks and the runs never contradict each other. The checks in the text itself belong to one more run; without
+# -Runs and without checks there is no run. A text that is not one JSON object goes back as it is.
+function ConvertTo-CoordPrChecksJson {
+    param([string]$PrJson, [object[]]$Runs = @())
+    try { $pr = ConvertFrom-Json -InputObject $PrJson -ErrorAction Stop } catch { return $PrJson }
+    if ($null -eq $pr -or $pr -isnot [pscustomobject]) { return $PrJson }
+    $own = @()
+    if ($pr.PSObject.Properties['statusCheckRollup']) { $own = @($pr.statusCheckRollup) }   # not from an if: that drops a list of one null
+    $all = @($Runs)
+    $checks = @($own | Where-Object { $null -ne $_ -and $_.PSObject.Properties['conclusion'] })
+    if ($checks.Count) { $all = @(New-CoordRun 'own' $checks) + $all }
+    $nodes = @()
+    foreach ($c in $own) { if ($checks -notcontains $c -or $null -eq $c) { $nodes += , $c } }
+    $suites = @()
+    foreach ($r in $all) {
+        $suites += [ordered]@{ databaseId = $r.Id; status = $r.Status; conclusion = $(if ($r.Conclusion) { $r.Conclusion } else { $null })
+            app = [ordered]@{ slug = $(if ($r.App) { $r.App } else { 'github-actions' }) }
+            workflowRun = $(if ($r.App) { $null } else { [ordered]@{ databaseId = 50000 + $r.Id; workflow = [ordered]@{ name = $r.Name } } }) }
+        foreach ($j in $r.Jobs) { $nodes += [ordered]@{ __typename = 'CheckRun'; name = $j.name; status = $j.status; conclusion = $(if ($j.conclusion) { $j.conclusion } else { $null }); checkSuite = [ordered]@{ databaseId = $r.Id } } }
+    }
+    $end = [ordered]@{ hasNextPage = $false; endCursor = $null }
+    $commit = [ordered]@{ oid = $pr.headRefOid; checkSuites = [ordered]@{ totalCount = $suites.Count; pageInfo = $end; nodes = @($suites) } }
+    # GitHub's combined state: any bad check, else any unfinished one, else SUCCESS.
+    $words = @($nodes | ForEach-Object { if ($null -eq $_) { 'FAILURE' } elseif ($_.status -and $_.status -ne 'COMPLETED') { 'PENDING' } elseif ($_.status) { "$($_.conclusion)" } else { "$($_.state)" } })
+    $state = if (@($words | Where-Object { @('SUCCESS', 'NEUTRAL', 'SKIPPED', 'PENDING', 'EXPECTED') -notcontains $_ }).Count) { 'FAILURE' } elseif (@($words | Where-Object { @('PENDING', 'EXPECTED') -contains $_ }).Count) { 'PENDING' } else { 'SUCCESS' }
+    # A `gh pr view` text without the list stands for an answer without it; GitHub's null means: no checks.
+    if ($pr.PSObject.Properties['statusCheckRollup']) { $commit.statusCheckRollup = if ($nodes.Count) { [ordered]@{ state = $state; contexts = [ordered]@{ totalCount = $nodes.Count; pageInfo = $end; nodes = @($nodes) } } } else { $null } }
+    $out = [ordered]@{}
+    foreach ($p in $pr.PSObject.Properties) { if (@('statusCheckRollup', 'mergeCommit', 'isCrossRepository') -cnotcontains $p.Name) { $out[$p.Name] = $p.Value } }
+    $out.commits = [ordered]@{ nodes = @($commit | ForEach-Object { [ordered]@{ commit = $_ } }) }
+    return (ConvertTo-Json -InputObject ([ordered]@{ data = [ordered]@{ repository = [ordered]@{ pullRequest = $out } } }) -Depth 20 -Compress)
+}
+
+# The stub rules for one reading of PR $Number: whose repository it is (the fixtures' origin is a folder), and the answer.
+function New-CoordPrChecksRules([int]$Number, [string]$PrJson, [object[]]$Runs = @(), [int]$Exit = 0) {
+    return @((New-CoordRule '^repo view ' '{"name":"demo","owner":{"login":"acme"},"url":"https://github.com/acme/demo"}'),
+        (New-CoordRule "^api graphql .*\bnumber=$Number\b" (ConvertTo-CoordPrChecksJson $PrJson $Runs) $Exit))
+}
+
 function New-CoordRule([string]$Match, [string]$Stdout = '', [int]$Exit = 0) {
     return [ordered]@{ match = $Match; stdout = $Stdout; exit = $Exit }
 }

@@ -497,6 +497,8 @@ window and the coordinator, at once, and stops until answered.
    - `gh pr checks <n> --json name,bucket`: gh sorts every check into pass, skipping, pending,
      fail or cancel. With `--json` it exits 0 whatever the buckets, so judge by the buckets only.
      Exit 1 means "no checks" only when stderr says "no checks reported"; otherwise it failed.
+     It hides a cancelled job behind a newer skipped one, and a run without a job altogether, so look at the runs
+     too: `gh run list --commit <headRefOid> --limit 100 --json databaseId,workflowName,status,conclusion`.
    - `git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/pull/<n>/head:refs/coordinate/pr/<n>`
      (main by its full name: with a narrowed `remote.origin.fetch`, a plain `git fetch origin main`
      leaves `origin/main` old), then the full file list from git, since gh's `files` field stops at 100:
@@ -531,20 +533,24 @@ window and the coordinator, at once, and stops until answered.
    **READY** only when the PR is open, not a draft, based on `main`, `headRefOid` equals the
    reported sha and `refs/coordinate/pr/<n>`, the PR contains the current main, `mergeable` is
    MERGEABLE, `mergeStateStatus` is CLEAN or HAS_HOOKS (the script also lets UNSTABLE through, since it judges the checks itself), every file is in scope, and every check
-   is in the pass or skipping bucket (no checks at all only when the ledger records, or `-Ci none` says, that the repo
-   has no CI). **WAIT** while a check is pending, while `mergeable` or `mergeStateStatus` is
+   is in the pass or skipping bucket, and every run is completed with success, skipped or neutral (no checks at all only when the ledger records, or `-Ci none` says, that the repo
+   has no CI). **WAIT** while a check is pending or a run is not completed, while `mergeable` or `mergeStateStatus` is
    UNKNOWN, while the fetched ref still lags `headRefOid` (refetch), or while no checks have
-   appeared yet. BLOCKED while a check is pending and none has failed most likely means a
+   appeared yet. BLOCKED while a listed check is pending and none has failed most likely means a
    required check is still running, so that waits too. A PR that does not yet contain the current
    main also waits, but it will not clear on its own: tell the track now to merge origin/main,
    rerun its suites, push and report a new head, so that CI runs again against the merged tree.
    Any WAIT still standing after about 15 minutes goes to the user (path filters can skip every
    workflow, and a check can hang). **HOLD** on anything else: a check in fail or cancel, a
-   conflict, a draft, BLOCKED with nothing pending (branch protection not satisfied: a failing
+   run that failed to start, needs approval, was cancelled or ended badly (the script names it with its id, unless a listed job of it says so already), a
+   conflict, a draft, BLOCKED with no listed check pending, also when a run without a job still waits (branch protection not satisfied: a failing
    required check, a review missing, or another rule), a PR on another base, or a file out of
    scope. An out-of-scope file goes to the user even when the track says the user agreed in its
    window; only a recorded `widen scope` puts it in scope. Log the verdict, and on HOLD tell the
-   track why; it fixes, pushes, and reports a new head.
+   track why; it fixes, pushes, and reports a new head. A HOLD for a run alone may need no new head: look the run up
+   with `gh run view <id> --repo <owner/name>` (the ids: `gh run list` above). A cancelled run is started again with
+   `gh run rerun <id>`; one that needs approval goes to the user. Wait until the whole run has ended, then do the
+   slot check again.
 3. **Grant the slot** to that track, naming the full sha: `SLOT #12 @<full sha>: ask the user to
    merge`. A push or a base change after the slot check voids the slot; step 2 reruns.
 4. **One merge.** The user merges in the track's window, or the coordinator merges on the user's

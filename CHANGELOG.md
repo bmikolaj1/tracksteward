@@ -91,6 +91,15 @@
 - **The guard's tests tell a slow machine from a wrong guard.** A case in which the guard ran out of its time budget
   runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six
   such runs in one suite run are red everywhere. Any other wrong verdict is red at once, as before.
+- **`slot-check.ps1` and `repo-snapshot.ps1` see runs that have no job yet, or never got one.** GitHub lists the jobs of
+  a run as checks only once they exist, so a run that waited, failed to start or needed approval was not in the list,
+  and neither was the next job of a run in progress: `slot-check.ps1` could say READY. Both now read the checks and the
+  GitHub Actions runs of the head commit in one question to GitHub. A run that is not finished reads WAIT; one that failed
+  to start, needs approval, was cancelled or ended badly reads HOLD, with its workflow and run id unless one of its
+  listed jobs says so already. New HOLDs are possible, also for an unimportant workflow. Under BLOCKED, only a listed
+  check that is pending turns HOLD into WAIT. When GitHub's answer is incomplete, or contradicts itself, `slot-check.ps1`
+  says COULD NOT CHECK, and `repo-snapshot.ps1` prints `checks: unknown` with the reason and names the track, or a
+  pull request that is in no ledger row, in its last line. The skill's check by hand looks at the runs too.
 - **Known limits.**
   - A row with two faults at once is still dropped with no word, in the Tracks table and in the Baseline table: one
     behind a stray heading that also lost its leading pipe or has a cell too few or too many, and one below a blank line
@@ -106,9 +115,11 @@
     network host is noticed only from 8.5 seconds on, not 3.4. A local run shows both red.
   - The board still reads some slot wordings wrong, both ways: "MERGED not yet" closes the line, "VOIDED (no longer
     READY)" leaves it open. `skills/coordinate/SKILL.md` has the forms that are read right.
-  - `gh pr view` lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
+  - GitHub lists a run that was cancelled beside the newer run that replaced it. `slot-check.ps1` and
     `repo-snapshot.ps1` count the cancelled one as failing, so `slot-check.ps1` says HOLD. `gh pr checks <n>` shows
-    only the newest run; a check it lists as skipping did not run.
+    only the newest run; a check it lists as skipping did not run. The way out: find the cancelled run
+    with `gh run list --commit <head sha>`, start it again with `gh run rerun <id>`, wait until the whole run is
+    finished, then check again.
   - A stray parenthesis, closing or opening, is missed when the same exclusion also holds a matched pair:
     `!src/(auth)/private/**)` and `!(src/(auth)/private/**` are taken as they stand and match nothing, so an edit
     under `src/(auth)/private` that another glob covers is allowed with no word. 0.3.0 reads both the same way. Until it is fixed, read an exclusion with parentheses twice.

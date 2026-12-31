@@ -134,7 +134,7 @@ try {
 
     # ---- 5. a PR that strays out of its scope
     $green = @((New-CoordCheckRun 'build'), (New-CoordCheckRun 'test'))
-    $rules = @((New-CoordRule '^pr view 42\b' (New-CoordPrJson -Number 42 -Head $export -HeadRef 'claude/export' -Checks $green)))
+    $rules = New-CoordPrChecksRules 42 (New-CoordPrJson -Number 42 -Head $export -HeadRef 'claude/export' -Checks $green)
     $r = Invoke-Demo 'slot-check.ps1' "-Pr 42 -Ledger $L" $rules
     Add-DemoStep '5-hold' 'A PR that left its scope' 'Track `export` reports its final head. slot-check reads the real file list: README.md is outside the row''s scope, so no slot is granted.' 'slot-check.ps1 -Pr 42' $r 'HOLD' 1
 
@@ -145,7 +145,7 @@ try {
     [IO.File]::WriteAllText($ledger, (Set-DemoText $lt '| claude/search | src/search* | |' '| claude/search | src/search* | #41 |'), $coordUtf8)
 
     # ---- 6. a PR that is ready for its slot
-    $rules = @((New-CoordRule '^pr view 41\b' (New-CoordPrJson -Number 41 -Head $search -HeadRef 'claude/search' -Checks $green)))
+    $rules = New-CoordPrChecksRules 41 (New-CoordPrJson -Number 41 -Head $search -HeadRef 'claude/search' -Checks $green)
     $r = Invoke-Demo 'slot-check.ps1' "-Pr 41 -Ledger $L" $rules
     Add-DemoStep '6-ready' 'A PR ready for its merge slot' 'In scope, checks green, contains the newest main. The coordinator sends the track `SLOT #41 @<sha40>`; the user types the go in the track''s own window, and the merge is bound to that sha.' 'slot-check.ps1 -Pr 41' $r 'READY'
 
