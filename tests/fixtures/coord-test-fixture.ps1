@@ -287,6 +287,10 @@ function Get-CoordRealIndexSnapshot {
 # appended text and new files are tolerated. What it flags: a file removed (re-checked once after 300 ms, for a
 # coordinator's replace-by-rename), an earlier byte changed, and added text that names $Marker (this run's scratch root,
 # either slash, any case). A suite write that names no scratch path is NOT caught.
+# A waiting ticket of the test queue (host-queue/tickets/<19 digits>-<8 hex>[-p<process id>].ticket) that is gone is
+# not a leak: its owner deletes it when its turn comes. Nothing else may go missing. (The queue is a local tool some
+# machines have, not part of this repo.)
+$coordQueueTicketRx = '^[\\/]?host-queue[\\/]tickets[\\/][0-9]{19}-[0-9a-f]{8}(-p[0-9]+)?\.ticket$'
 function Get-CoordRealIndexLeak {
     param($Before, [string]$Marker, [string]$Dir = $coordRealIndexDir)
     $after = Get-CoordRealIndexSnapshot -Dir $Dir
@@ -294,7 +298,7 @@ function Get-CoordRealIndexLeak {
     $marks = @($Marker, $Marker.Replace('\', '/')) | Where-Object { $_ }
     $problems = New-Object System.Collections.Generic.List[string]
     foreach ($k in $Before.Keys) {
-        if (-not $after.Contains($k)) { $problems.Add("removed: $k"); continue }
+        if (-not $after.Contains($k)) { if ($k -cnotmatch $coordQueueTicketRx) { $problems.Add("removed: $k") }; continue }
         if ($null -eq $Before[$k] -or $null -eq $after[$k]) { continue }
         if (-not $after[$k].StartsWith([string]$Before[$k], [StringComparison]::Ordinal)) { $problems.Add("rewritten: $k") }
     }

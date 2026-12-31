@@ -55,7 +55,9 @@
 #       leaf-named Baseline row two live repos share leaves the slots for both
 #       repos' tracks; with full-path rows only, each is used for its own repo
 #       only; any Baseline Repo cell that is neither a clean leaf name nor a
-#       rooted path (annotated, empty, unreadable) leaves the slots for every track
+#       rooted path (annotated, empty, unreadable) leaves the slots for every track,
+#       and so does a row without one cell per column, a column name used twice, a
+#       row below a blank line or a `# ` line, or a last row without its leading pipe
 #   B12 another live row's Repo cell that is not one rooted path (a list,
 #       `/c/x`, `Fx\x`, `C:x`, an annotation in parentheses): exit 2 naming the
 #       row, never a raw error and never a silent drop
@@ -584,6 +586,25 @@ foreach ($bad in @('alpha (C:\Work\alpha)', 'alpha (main)', '')) {
     $tf = Read-Text (Get-BriefPath $Lf 'C:\Fx\alpha' 'T2' 'T2')
     Assert-Coord "B11 a clean row beside an unreadable Repo cell '$bad': the Baseline slots stay, never the clean row's sha" ($r.Code -eq 0 -and $tf.Contains('{origin/main sha}') -and -not $tf.Contains('3c4d5e6')) $tf
 }
+$ragged = @{
+    'the repo''s own row a cell short' = @('| alpha | 3c4d5e6 | none | 08:21 |')
+    'the repo''s own row a cell long' = @('| alpha | 3c4d5e6 | none | yes | 08:21 | more |')
+    'a newer row below a blank line' = @('| alpha | 3c4d5e6 | none | yes | 08:21 |', '', '| alpha | 2b3a4c5 | none | yes | 11:00 |')
+    'a newer row below a "# " line' = @('| alpha | 3c4d5e6 | none | yes | 08:21 |', '# noon', '| alpha | 2b3a4c5 | none | yes | 11:00 |')
+    'a newer last row without its leading pipe' = @('| alpha | 3c4d5e6 | none | yes | 08:21 |', 'alpha | 2b3a4c5 | none | yes | 11:00 |')
+    'a short row of another repo' = @('| alpha | 3c4d5e6 | none | yes | 08:21 |', '| beta | e4f5a6b |')
+}
+foreach ($what in $ragged.Keys) {
+    $Lr = New-BriefLedger ('b11r-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)) -BaselineRows $ragged[$what]
+    $r = Invoke-Brief @{ Track = 'T2'; Ledger = $Lr }
+    $tr = Read-Text (Get-BriefPath $Lr 'C:\Fx\alpha' 'T2' 'T2')
+    Assert-Coord "B11 ${what}: all Baseline slots stay" ($r.Code -eq 0 -and @($baselineSlots | Where-Object { -not $tr.Contains('{' + $_ + '}') }).Count -eq 0) "$($r.Out)`n$tr"
+}
+$Lc = New-BriefLedger 'b11c2' -BaselineRows @('| alpha | 3c4d5e6 | none | yes | 08:21 |')
+Set-CoordTextFile $Lc ([System.IO.File]::ReadAllText($Lc).Replace('| Open PRs | CI |', '| ORIGIN/main | CI |'))
+$r = Invoke-Brief @{ Track = 'T2'; Ledger = $Lc }
+$tc2 = Read-Text (Get-BriefPath $Lc 'C:\Fx\alpha' 'T2' 'T2')
+Assert-Coord 'B11 a Baseline column name used twice (in any case): all Baseline slots stay' ($r.Code -eq 0 -and @($baselineSlots | Where-Object { -not $tc2.Contains('{' + $_ + '}') }).Count -eq 0) "$($r.Out)`n$tc2"
 $Lg = New-BriefLedger 'b11g' -BaselineRows @('| alpha | 3c4d5e6 | none | yes | 08:21 |', '| beta | e4f5a6b | none | yes | 08:22 |', '| C:\Other\Thing | 1234567 | none | yes | 08:23 |')
 $r = Invoke-Brief @{ Track = 'T2'; Ledger = $Lg }
 Assert-Coord 'B11 clean rows of other repos (a leaf, a full path) do not trip the freeze' ($r.Code -eq 0 -and (Read-Text (Get-BriefPath $Lg 'C:\Fx\alpha' 'T2' 'T2')).Contains('branch from 3c4d5e6')) $r.Out

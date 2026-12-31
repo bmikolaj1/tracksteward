@@ -65,6 +65,17 @@
 - **A moved submodule is always a changed file** for `slot-check.ps1` and `repo-snapshot.ps1`. Where `.gitmodules` or
   the config tells git to ignore a submodule, git left it out of the list, so a pull request that moved it outside its
   scope read as READY. The command the skill gives for a check by hand lists it too.
+- **`coord-status.ps1` refuses a Tracks table it can read only in part.** A table line below a blank line, a
+  note or a `# ` line was dropped, so was a row right below the others that had lost its leading pipe, and a Tracks
+  section with no table gave an empty board, all with no word. Each of these now ends in `STATUS: could not read`,
+  exit 2. So does a note with a pipe in it right below the table: put a blank line above it.
+- **`coord-brief.ps1` fills nothing from a ragged Baseline table.** A row with a cell too few or too many put values
+  under the wrong column names, and a row below a blank line or a `# ` line was not read. Such a row, or a column name used
+  twice, now leaves the Baseline slots open for every track.
+- Tests for paths that had none: a deletion pushed beside a refused branch, a suite that runs out of time, a failing
+  `git ls-remote`, a fast-forward git refuses, `core.hooksPath` not set, a skip-worktree edit, two session folders. The
+  snapshot's tests no longer accept a line from another track. The check that a test run left the real index folder
+  alone allows one thing more: a waiting ticket of a local test queue (not part of this repo) may go.
 - The README said `merge-verify.ps1` deletes the branch; it does so only with `-DeleteBranch`.
 - **The guard's tests tell a slow machine from a wrong guard.** A case in which the guard ran out of its time budget
   runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six

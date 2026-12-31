@@ -30,7 +30,10 @@
 # unknown, not CLOSED. The line shows the text before the gate, cut.
 #
 # Last line, always: STATUS <yyyy-MM-dd HH:mm>: <counts>. A ledger that cannot be read prints ONE line,
-# `STATUS: could not read - <reason>`, exit 2, nothing else (never "none" for a failure).
+# `STATUS: could not read - <reason>`, exit 2, nothing else (never "none" for a failure). So does a Tracks section
+# with no table, and one whose table is split: a table line below the table's end or below a `# ` line, up to the next
+# `## ` heading, or a line with a pipe right below the table (a row that lost its leading pipe; a note there needs a
+# blank line above it). Those rows would be missing from the board.
 #
 # -Verify: for each live row with a PR that is not in the QUEUED group, `gh pr view` (state, head, mergeStateStatus)
 #   printed under the row; a row that says MERGED while its PR is not counts as MISMATCH; a Queue gate
@@ -101,17 +104,25 @@ $secFind = Get-Section 'Findings' $false
 $secQueue = Get-Section 'Queue' $false
 
 # The Tracks table comes from the lines already read (one read of the ledger: a swap of the file between two reads
-# cannot end in "could not read"). The scan is Read-CoordLedgerTracks's: the first pipe line starts the table, the
-# first non-pipe line after it ends it.
+# cannot end in "could not read"). As in Read-CoordLedgerTracks the first pipe line starts the table and the first
+# non-pipe line after it ends it. That reader drops a table line below the end or below a `# ` line; this scan goes on
+# to the next `## ` heading and refuses such a line, and a section with no table too: a short or empty board would read
+# as "nothing runs".
 $tracksRaw = New-Object System.Collections.Generic.List[string]
-for ($k = $secTracks.Header + 1; $k -lt $secTracks.End; $k++) {
-    if ($lines[$k].TrimStart().StartsWith('|')) { $tracksRaw.Add($lines[$k]) }
-    elseif ($tracksRaw.Count -gt 0) { break }
+$tableEnded = $false
+for ($k = $secTracks.Header + 1; $k -lt $lines.Count -and $lines[$k] -notmatch '^##\s'; $k++) {
+    if ($lines[$k].TrimStart().StartsWith('|')) {
+        if ($tableEnded) { Exit-Unreadable "the ## Tracks table of $path is split, or stands below a '# ' line (rows from line $($k + 1) on would be dropped)" }
+        $tracksRaw.Add($lines[$k])
+    }
+    elseif ($tracksRaw.Count -gt 0 -or $lines[$k] -match '^#\s') {
+        if (-not $tableEnded -and $tracksRaw.Count -gt 0 -and $lines[$k].Contains('|')) { Exit-Unreadable "line $($k + 1) of $path, right below the ## Tracks table, holds a pipe: a row without its leading pipe, or a note that needs a blank line above it" }
+        $tableEnded = $true
+    }
 }
+if ($tracksRaw.Count -eq 0) { Exit-Unreadable "the ## Tracks section of $path holds no table" }
 $rows = @()
-if ($tracksRaw.Count -gt 0) {
-    try { $rows = @(ConvertFrom-CoordTracksRows $tracksRaw $path) } catch { Exit-Unreadable $_.Exception.Message }
-}
+try { $rows = @(ConvertFrom-CoordTracksRows $tracksRaw $path) } catch { Exit-Unreadable $_.Exception.Message }
 
 # Line number (1-based) of each data row, in the order the reader returns them.
 $rowLine = New-Object System.Collections.Generic.List[int]

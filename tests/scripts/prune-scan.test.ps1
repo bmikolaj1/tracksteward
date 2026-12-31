@@ -18,7 +18,8 @@
 #       .worktreeinclude copy identical to main's are disposable (SAFE); a
 #       changed copy is KEEP (P14)
 #   P4  an untracked file or a tracked change -> KEEP
-#   P5  a -SessionCwds folder inside a worktree -> KEEP; a live ledger row's Cwd
+#   P5  a -SessionCwds folder inside a worktree -> KEEP, and so for each folder of
+#       a comma list (P5f); a live ledger row's Cwd
 #       and Branch -> KEEP; a MERGED row protects nothing
 #   P6  locked, detached and the main checkout -> KEEP
 #   P7  main / master / origin's default branch never SAFE; an open PR on the
@@ -49,7 +50,7 @@
 #   P17b-c, P18e-f, P20b, P22-P24 (round 3) a ledger row cwd through a junction; a
 #       ledger Branch in another case; a bare cell naming another scanned repo (no
 #       protection there); an index overflow; a listed ledger that is a folder; a
-#       stacked base in rebase-merge/update-refs; an assume-unchanged edit; an
+#       stacked base in rebase-merge/update-refs; an assume-unchanged or skip-worktree edit; an
 #       unreadable worktree git dir and a prunable detached worktree (local and
 #       origin KEEP); two local branches differing only in case
 #   P12d, P25 (round 4) a Tracks table split by a blank line; a worktree added on a
@@ -104,7 +105,7 @@ Invoke-HookTestGit $fx.Launch @('pull', '--quiet', '--ff-only', 'origin', 'main'
 Set-CoordFile $fx.Launch 'android/key.properties' "storePassword=fixture`n"
 
 $tip = @{}
-foreach ($b in 'done-a', 'inbox', 'review', 'cache', 'keydiff', 'untracked', 'tracked', 'sess', 'ledg', 'ledgb', 'ledgdone', 'locked', 'openhead', 'openbase', 'forked', 'nopr', 'junc', 'jr', 'master', 'ledwt', 'ledslug', 'ledother', 'prun', 'twice', 'ledbare', 'assume', 'flut', 'flutk', 'audit', 'lookalike', 'held', 'propsx', 'dirent') {
+foreach ($b in 'done-a', 'inbox', 'review', 'cache', 'keydiff', 'untracked', 'tracked', 'sess', 'ledg', 'ledgb', 'ledgdone', 'locked', 'openhead', 'openbase', 'forked', 'nopr', 'junc', 'jr', 'master', 'ledwt', 'ledslug', 'ledother', 'prun', 'twice', 'ledbare', 'assume', 'flut', 'flutk', 'audit', 'lookalike', 'held', 'propsx', 'dirent', 'skipwt') {
     $tip[$b] = New-CoordBranch $fx $b -Write @{ "docs/$b.md" = "$b`n" }
 }
 $tip['moved-merged'] = New-CoordBranch $fx 'moved' -Write @{ 'docs/moved.md' = "1`n" }
@@ -163,6 +164,10 @@ Invoke-HookTestGit $fx.Launch @('worktree', 'add', '--quiet', '-f', $wtTw2, 'twi
 $wtAu = Add-Wt 'wtAu' 'assume'
 Invoke-HookTestGit $wtAu @('update-index', '--assume-unchanged', 'docs/assume.md')
 Set-CoordFile $wtAu 'docs/assume.md' "edited, invisible`n"
+# the same with the other flag that hides an edit, skip-worktree.
+$wtSk = Add-Wt 'wtSk' 'skipwt'
+Invoke-HookTestGit $wtSk @('update-index', '--skip-worktree', 'docs/skipwt.md')
+Set-CoordFile $wtSk 'docs/skipwt.md' "edited, invisible`n"
 # P28: Flutter's generated ignored files. flut: only the two generated paths (SAFE);
 # flutk: the same plus _inbox/ (KEEP); audit: .claude/audit/ alone (KEEP, unknown content);
 # lookalike: a file named local.properties in another folder (KEEP, matched whole, not by name).
@@ -197,7 +202,7 @@ function New-Merged([int]$N, [string]$Sha, [bool]$Cross = $false, [string]$Base 
 }
 $mergedRules = New-Object System.Collections.Generic.List[object]
 $n = 1
-foreach ($b in 'done-a', 'inbox', 'review', 'cache', 'keydiff', 'untracked', 'tracked', 'sess', 'ledg', 'ledgb', 'ledgdone', 'locked', 'openhead', 'openbase', 'junc', 'jr', 'master', 'ledwt', 'ledslug', 'ledother', 'prun', 'twice', 'ledbare', 'assume', 'flut', 'flutk', 'audit', 'lookalike', 'held', 'propsx', 'dirent') {
+foreach ($b in 'done-a', 'inbox', 'review', 'cache', 'keydiff', 'untracked', 'tracked', 'sess', 'ledg', 'ledgb', 'ledgdone', 'locked', 'openhead', 'openbase', 'junc', 'jr', 'master', 'ledwt', 'ledslug', 'ledother', 'prun', 'twice', 'ledbare', 'assume', 'flut', 'flutk', 'audit', 'lookalike', 'held', 'propsx', 'dirent', 'skipwt') {
     $mergedRules.Add((New-CoordRule "--state merged --head $([regex]::Escape($b)) " (ConvertTo-J @((New-Merged $n $tip[$b])))))
     $n++
 }
@@ -300,6 +305,7 @@ Assert-Has 'P16 a clean second worktree on a branch a dirty one holds is KEEP' $
 Assert-Has 'P16 that branch is KEEP' $r ((Br 'twice') + 'KEEP held by worktree .*wtTw1')
 Assert-Has 'P16 and so is its remote' $r ((Rb 'twice') + 'KEEP worktree .*wtTw1')
 Assert-Has 'P22 an assume-unchanged edit is KEEP' $r ((Wt $wtAu) + 'KEEP 1 file\(s\) flagged assume-unchanged or skip-worktree.*docs/assume\.md')
+Assert-Has 'P22 a skip-worktree edit is KEEP' $r ((Wt $wtSk) + 'KEEP 1 file\(s\) flagged assume-unchanged or skip-worktree.*docs/skipwt\.md')
 Assert-Has 'P28 a worktree with only the two generated Flutter files is SAFE' $r ((Wt $wtF) + 'SAFE')
 Assert-Has 'P28 the same plus _inbox/ is still KEEP' $r ((Wt $wtFk) + 'KEEP .*not disposable: _inbox/')
 Assert-HasNot 'P28 and the generated files are not what it names' $r ((Wt $wtFk) + 'KEEP .*(local\.properties|GeneratedPluginRegistrant)')
@@ -312,6 +318,10 @@ Assert-Coord 'P9 last line counts' ($r.Last -match '^PRUNE-SCAN: \d+ SAFE, \d+ K
 Assert-Coord 'P9 read-only' ((Get-State) -ceq $before) 'state changed'
 Assert-Coord 'P9 the scan leaves every index alone (git runs without optional locks)' ((Get-IndexHashes) -ceq $indexBefore) 'an index file changed'
 Assert-Coord 'P9 gh merged lookups are per branch' (@($r.Calls | Where-Object { $_ -match '--state merged --head done-a ' }).Count -eq 1) ($r.Calls -join "`n")
+# Two live sessions in one comma list, as `powershell.exe -File` hands it over.
+$r = Invoke-Prune -Extra "-SessionCwds `"$(Join-Path $wtS 'docs\sub'), $wtC`""
+Assert-Has 'P5f the first of two session cwds KEEP' $r ((Wt $wtS) + 'KEEP live session cwd')
+Assert-Has 'P5f the second of two session cwds KEEP' $r ((Wt $wtC) + 'KEEP live session cwd')
 
 # ---- P8: gh failures -----------------------------------------------------------
 Write-Host "(P8) gh failing or invalid"

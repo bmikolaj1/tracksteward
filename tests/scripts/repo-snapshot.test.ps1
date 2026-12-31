@@ -143,7 +143,11 @@ function Get-State($Repo) {
         (Get-CoordGitOut $Repo @('rev-parse', 'HEAD')) + '|' + (Get-CoordGitOut $Repo @('status', '--porcelain')))
 }
 
+# In a (?ms) pattern `.*?` stays inside one track or PR: it stops before the next line that starts at the indent of
+# a track or PR line (3 spaces) or at column 0, so a line missing from one block is not found in the next one.
+$inBlock = '(?:(?!\n {0,3}\S).)*?'
 function Assert-Has([string]$Case, $R, [string]$Pattern) {
+    if ($Pattern.StartsWith('(?ms)')) { $Pattern = $Pattern.Replace('.*?', $inBlock) }
     Assert-Coord "$Case output matches /$Pattern/" ($R.Out -match $Pattern) "exit=$($R.Code)`n$($R.Out)`nerr: $($R.Err)"
 }
 function Assert-HasNot([string]$Case, $R, [string]$Pattern) {

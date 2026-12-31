@@ -9,7 +9,9 @@
 # Added: a fence that this run left nothing of its own in the runner's real index folder (T14 runs coord-log.ps1).
 #
 #   T1   unreadable: no ledger file, a ragged Tracks table, a doubled '## Merge slots' heading, a ledger with no
-#        '## Tracks' -> ONE line `STATUS: could not read - ...`, exit 2, nothing else
+#        '## Tracks', a Tracks section with no table, a Tracks table split by a blank line, a note
+#        or a `# ` line, a table below a `# ` line, a last row without its leading pipe
+#        -> ONE line `STATUS: could not read - ...`, exit 2, nothing else
 #   T2   the first word of the Status cell decides the group (every vocabulary word, one row each)
 #   T3   a legacy Status cell is UNCLASSIFIED: listed under WAITING with its first word, counted on the STATUS line;
 #        lower-case `merged` and `NOT MERGED` stay live
@@ -22,7 +24,8 @@
 #        MERGED, VOIDED and `slot free` are closed, when the line says it of its own slot (T7h);
 #        a slot that names a repo goes to the row of that repo only (T7d to T7g, T7i); a section of one line (T7j)
 #   T8   Queue: gates read OPEN/CLOSED/? by the rules (time, local time, person, PR without -Verify, after Q<n>,
-#        unknown text); a `Q<n> outcome:` closes the item; counts on the STATUS line
+#        unknown text); a `Q<n> outcome:` closes the item; counts on the STATUS line; a PR gate under -Verify
+#        reads OPEN for a merged PR, CLOSED for an open or closed one, ? when gh fails
 #   T9   -Verify: a live row with a PR prints the gh state; a failing gh prints `unknown (...)`, never a state; a
 #        MERGED row whose PR is OPEN is a MISMATCH on the STATUS line; without -Verify gh is not called at all
 #   T9e  (F11) a MERGED row whose gh call fails prints an `unverified: #<n> (gh failed ...)` line, never nothing
@@ -132,6 +135,25 @@ $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'))
 Set-CoordTextFile $l.Path ((Get-Content -LiteralPath $l.Path -Raw -Encoding UTF8) -replace '## Tracks', '## Trackz')
 $r = Invoke-Board $l
 Assert-Coord 'T1d no ## Tracks heading -> exit 2, never an empty board' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - ') $r.Out
+$l = New-Ledger -Rows @()
+Set-CoordTextFile $l.Path ((Get-Content -LiteralPath $l.Path -Raw -Encoding UTF8) -replace '(?m)^\|.*\n', '')
+$r = Invoke-Board $l
+Assert-Coord 'T1e a Tracks section with no table -> exit 2, never an empty board' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - .*holds no table') $r.Out
+foreach ($between in '', 'a note', '# a note') {
+    $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), $between, (Get-Row 'b' 'BLOCKED 10:00'))
+    $r = Invoke-Board $l
+    Assert-Coord "T1f a Tracks table split by '$between' -> exit 2, never a board without the rows below" ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - .*is split, .*\(rows from line 13 on') $r.Out
+}
+$l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), (Get-Row 'b' 'BLOCKED 10:00').Substring(2))
+$r = Invoke-Board $l
+Assert-Coord 'T1g a last row without its leading pipe -> exit 2, never a board without it' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - line 12 .*without its leading pipe') $r.Out
+$l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'))
+Set-CoordTextFile $l.Path ((Get-Content -LiteralPath $l.Path -Raw -Encoding UTF8) -replace '## Tracks', "## Tracks`n# a note")
+$r = Invoke-Board $l
+Assert-Coord 'T1i a table below a "# " line, where the other readers see none -> exit 2' ($r.Code -eq 2 -and (Get-Lines $r).Count -eq 1 -and $r.Last -match '^STATUS: could not read - .*\(rows from line 10 on') $r.Out
+$l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00'), '', 'a note below the table, with a | in it')
+$r = Invoke-Board $l
+Assert-Coord 'T1h a note below the table is no split' ($r.Code -eq 0 -and $r.Last -match ': 1 running, ') $r.Out
 
 # ---- T2 vocabulary
 $rows = @(
@@ -354,6 +376,11 @@ $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00')) -Queue @('09:00 Q1 pr gat
 $r = Invoke-Board $l '-Verify' -Rules @((New-CoordRule '^pr view 116\b' '{"state":"MERGED"}'))
 $que8f = Get-GroupBlock $r 'QUEUED'
 Assert-Coord 'T8f a PR gate with -Verify reads OPEN when gh says MERGED' ((@($que8f | Where-Object { $_ -match "^  Q1 .*OPEN" }).Count -eq 1)) ($que8f -join "|")
+foreach ($c in @(@('OPEN', 0, 'CLOSED', '0 gates open, 0 unknown'), @('CLOSED', 0, 'CLOSED', '0 gates open, 0 unknown'), @('MERGED', 1, '\?', '0 gates open, 1 unknown'))) {
+    $r = Invoke-Board $l '-Verify' -Rules @((New-CoordRule '^pr view 116\b' "{`"state`":`"$($c[0])`"}" $c[1]))
+    $line = (Get-GroupBlock $r 'QUEUED')[1]
+    Assert-Coord "T8h a PR gate with -Verify, gh says $($c[0]) with exit $($c[1]): reads $($c[2]), $($c[3])" ($line -match "gate: after #116 merges  $($c[2]) " -and $r.Last.Contains("($($c[3]))")) $r.Out
+}
 $l = New-Ledger -Rows @((Get-Row 'a' 'RUNNING 10:00')) -Queue $null
 $r = Invoke-Board $l
 Assert-Coord 'T8g a ledger with no ## Queue section still renders, QUEUED (0)' ($r.Code -eq 0 -and (Get-GroupBlock $r 'QUEUED')[0] -eq 'QUEUED (0)') $r.Out

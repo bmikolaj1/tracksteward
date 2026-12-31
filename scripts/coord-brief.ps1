@@ -20,8 +20,11 @@
 #     the template has it, for the coordinator. The Baseline slots stay too
 #     unless exactly one Baseline row fits the repo and every Baseline Repo cell
 #     is a clean leaf name or a rooted path that fits at most one live repo (a
-#     cell with parentheses, a comma or a semicolon, an empty one, or an
-#     ambiguous leaf anywhere leaves the slots for every track; a rooted path
+#     cell with parentheses, a comma or a semicolon, an empty one, an
+#     ambiguous leaf, a row without one cell per column, a column name used
+#     twice, a table line below the table's end or below a `# ` line, or a
+#     line with a pipe right below the table, anywhere in the section, leaves
+#     the slots for every track; a rooted path
 #     with words after it, "C:\x after #65", is read as another repo's path);
 #     the branch-from slot stays unless that row's origin/main cell names
 #     exactly one sha (a cell appended to during the day lists them oldest
@@ -373,15 +376,30 @@ $baseDoubt = $false
 $baseRows = New-Object System.Collections.Generic.List[object]
 $inBase = $false
 $bHead = $null
+$baseEnded = $false
 foreach ($l in $ledgerLines) {
     if (-not $inBase) { if ($l -match '^##\s+Baseline\s*$') { $inBase = $true }; continue }
-    if ($l -match '^#{1,2}\s') { break }
-    if (-not $l.TrimStart().StartsWith('|')) { if ($bHead) { break } else { continue } }
+    if ($l -match '^##\s') { break }
+    if (-not $l.TrimStart().StartsWith('|')) {
+        # Right below the table a line with a pipe reads as a row that lost its leading one.
+        if ($bHead -and -not $baseEnded -and $l.Contains('|')) { $baseDoubt = $true }
+        if ($bHead -or $l -match '^#\s') { $baseEnded = $true }
+        continue
+    }
+    # A row below the table's end may be the newer one.
+    if ($baseEnded) { $baseDoubt = $true; break }
     $cells = Split-CoordTableRow $l
-    if (-not $bHead) { $bHead = $cells; continue }
+    if (-not $bHead) {
+        $bHead = $cells
+        $names = @($bHead | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() })
+        if (@($names | Select-Object -Unique).Count -ne $names.Count) { $baseDoubt = $true }
+        continue
+    }
     if ($l -match '^[\s|:-]+$' -and $l.Contains('-')) { continue }
+    # A lost or extra cell shifts the others under the wrong names: in doubt, as in Get-CoordBaselineCi.
+    if ($cells.Length -ne $bHead.Length) { $baseDoubt = $true; continue }
     $o = @{}
-    for ($k = 0; $k -lt [Math]::Min($bHead.Length, $cells.Length); $k++) { $o[$bHead[$k]] = $cells[$k] }
+    for ($k = 0; $k -lt $bHead.Length; $k++) { $o[$bHead[$k]] = $cells[$k] }
     # Resolved against every live row's repo, so a leaf name two live repos
     # share fits neither (Ambiguous), never both. Fail-safe: a Repo cell that is
     # neither a clean leaf name nor a rooted path, or that fits ambiguously,

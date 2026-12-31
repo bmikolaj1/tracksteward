@@ -12,6 +12,8 @@
 #   R5 -Group / -List: the groups test.yml runs together cover every real suite
 #      exactly once (none dropped, none twice), 'rest' is among them, and an
 #      unknown group exits 1
+#   R6 a suite still running after -TimeoutMinutes fails, whatever it printed, its
+#      child processes are stopped, and the next suite runs (takes a minute)
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\run.test.ps1
 # Exit: 0 = all passed, 1 = a case failed.
@@ -96,6 +98,29 @@ $bogus = Get-ListedSuite '-Group no-such-group'
 Assert-Coord 'R5 an unknown group exits 1 and names the known groups' ($bogus.Code -eq 1 -and $bogus.Out -cmatch 'unknown group') $bogus.Out
 $grpFake = Invoke-FakeRun '-Group rest'
 Assert-Coord 'R5 -Group rest on a folder with no named-group suite runs all of them' ((([string]$grpFake.Out) -cmatch '(?m)^RUN: 7 suites,')) $grpFake.Out
+
+Write-Host "(R6) -TimeoutMinutes"
+$slow = "$root-slow"
+[void][IO.Directory]::CreateDirectory($slow)
+Copy-Item -LiteralPath (Join-Path $testsDir 'run.ps1') -Destination (Join-Path $slow 'run.ps1')
+$sleeper = "`$c = Start-Process powershell.exe -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 600' -NoNewWindow -PassThru`n" +
+    "[System.IO.File]::WriteAllText((Join-Path `$PSScriptRoot 'child.pid'), `"`$(`$c.Id) `$(`$c.StartTime.Ticks)`")`nWrite-Host 'Passed: 4  Failed: 0'`nStart-Sleep 600`nexit 0`n"
+[System.IO.File]::WriteAllText((Join-Path $slow 'a-sleeps.test.ps1'), $sleeper, $coordUtf8)
+[System.IO.File]::WriteAllText((Join-Path $slow 'b-after.test.ps1'), $fakes['a-pass.test.ps1'], $coordUtf8)
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+$t = Invoke-HookTestPowerShell -Script (Join-Path $slow 'run.ps1') -StartDir $slow -ScriptArgs '-TimeoutMinutes 1' -Seconds 300
+$took = [int]$clock.Elapsed.TotalSeconds
+$o = [string]$t.Out
+$pidFile = Join-Path $slow 'child.pid'
+$childId, $childStart = if (Test-Path -LiteralPath $pidFile) { [System.IO.File]::ReadAllText($pidFile) -split ' ' } else { 0, 0 }
+# Its start time tells the child from a later process that got the same id.
+$child = if ([int]$childId) { Get-Process -Id $childId -ErrorAction SilentlyContinue | Where-Object { [string]$_.StartTime.Ticks -eq $childStart } }
+Assert-Coord 'R6 a suite over its time fails, though its summary was clean and was read' ($o -cmatch '(?m)FAILED SUITE a-sleeps\.test\.ps1: exit code is timed out after 1 min, not 0\s*$' -and $o -cmatch 'Passed: 4  Failed: 0   exit code: timed out') "code=$($t.Code) out=$o err=$($t.Err)"
+Assert-Coord 'R6 it had the whole minute' ($took -ge 60) "took $took s"
+Assert-Coord 'R6 the process that suite had started is stopped too' ([int]$childId -gt 0 -and [long]$childStart -gt 0 -and -not $child) "child=$childId"
+Assert-Coord 'R6 the next suite still runs, and the run exits 1' ($t.Code -eq 1 -and $o -cmatch '(?m)^RUN: 2 suites, 1 passed, 1 failed, 0 unchecked\s*$') "code=$($t.Code) out=$o"
+if ($child) { Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue }
+Remove-Item -LiteralPath $slow -Recurse -Force -ErrorAction SilentlyContinue
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-CoordUncheckedSummary
