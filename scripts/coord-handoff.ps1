@@ -303,11 +303,9 @@ if (-not $tsec.Ok) { Exit-NotWritten $tsec.Error }
 
 # The Tracks table, by Read-CoordLedgerTracks' section scan (Add-CoordTracksLine)
 # and row parser, on the snapshot: the file is not read a second time.
-$scan = @{ Heading = $false; Ended = $false; Rows = (New-Object System.Collections.Generic.List[string]) }
-foreach ($l in $lines) {
-    foreach ($part in $l.Split([char]13)) { Add-CoordTracksLine $scan $part; if ($scan.Ended) { break } }
-    if ($scan.Ended) { break }
-}
+$scan = Get-CoordTracksScan ($lines -join "`n")
+$fault = Get-CoordTracksFault $scan $Ledger
+if ($fault) { Exit-NotWritten "cannot read the Tracks table: $fault" }
 if ($scan.Rows.Count -eq 0) { Exit-NotWritten "the '## Tracks' section of $Ledger holds no table (no header row); the live tracks cannot be read" }
 try { $rows = @(ConvertFrom-CoordTracksRows $scan.Rows $Ledger) }
 catch { Exit-NotWritten "cannot read the Tracks table: $($_.Exception.Message)" }

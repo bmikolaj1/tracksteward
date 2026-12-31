@@ -53,7 +53,7 @@
 #   C1   -Ci none: no checks -> READY, saying CI: none; -Ci yes -> WAIT
 #   C2   the ledger Baseline CI cell: none (any case) -> READY; yes -> WAIT
 #   C3   -Ci wins over the ledger either way
-#   C4   not proven none -> WAIT: no ledger, no Baseline row, no CI column, a repeated column name, an unreadable Tracks table, two
+#   C4   not proven none -> WAIT: no ledger, no Baseline row, no CI column, a repeated column name, an unreadable Tracks table, a Baseline table read only in part, two
 #        rows for the repo, a doubtful Repo cell in another row, a cell that is
 #        neither yes nor none; a leaf-named row fits the repo, another repo's
 #        row does not
@@ -216,6 +216,10 @@ Assert-Verdict 'S10d-other-repo-row-ignored' $r 'READY' 7 $feat
 Set-TracksLedger @("| X | C:\Elsewhere\other-repo | feat | docs/**, src/** |")
 $r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green) -Scope ''
 Assert-CouldNotCheck 'S10e-only-other-repo' $r 'no ledger row'
+# the second live row for this branch stands below a blank line; it was dropped, so the first row alone read READY.
+Set-TracksLedger @("| A | $launchFull | feat | docs/**, src/** |", '', "| B | $launchFull | feat | src/** |")
+$r = Invoke-Slot 7 (New-CoordPrJson -Number 7 -Head $feat -HeadRef 'feat' -Checks $green) -Scope ''
+Assert-CouldNotCheck 'S10l-split-table' $r 'is split, or stands below'
 # S10h-k: finished rows (Status led by
 # MERGED or DONE, Test-CoordRowTerminal) never own the branch; sequential
 # tracks share one (two DONE rows and a live one).
@@ -476,6 +480,26 @@ Assert-Verdict 'C4h-an-empty-cell' $r 'WAIT' 40 $cif @("the Baseline CI cell is 
 Set-BaseLedger $cixLedger $ciHead @("| $cixLeaf | abc1234 | none | none |")
 $r = Invoke-Ci
 Assert-Verdict 'C4i-a-ragged-row' $r 'WAIT' 40 $cif @('one cell per column')
+# A row that stands where the table is already over may be the one that says yes: never none.
+$baseNone = "| $cixLeaf | abc1234 | none | none | 10:00 |"
+$baseYes = "| $cixLeaf | def5678 | none | yes | 11:00 |"
+foreach ($x in @(
+        @('a-blank-line', @($baseNone, '', $baseYes), 'the ## Baseline table of'), @('a-note', @($baseNone, 'a note', $baseYes), 'is split, or stands below'),
+        @('a-hash-line', @($baseNone, '# noon', $baseYes), 'is split, or stands below'), @('a-lost-leading-pipe', @($baseNone, $baseYes.Substring(2)), 'right below the ## Baseline table'),
+        @('a-lost-pipe-below-a-blank-line', @($baseNone, '', $baseYes.Substring(2)), 'a row without its leading pipe'), @('a-lost-pipe-below-a-note', @($baseNone, 'a note', $baseYes.Substring(2)), 'a row without its leading pipe'),
+        @('a-stray-heading', @($baseNone, '## noon', $baseYes), 'below the heading that ends the ## Baseline section'), @('a-second-heading', (@($baseNone, '', '## Baseline', '') + ($ciHead -split "`n") + $baseYes), "a second '## Baseline' heading"),
+        @('a-second-heading-at-the-end', (@($baseNone, '', '## Log', '10:00 a line', '', '## Baseline', '') + ($ciHead -split "`n") + $baseYes), "a second '## Baseline' heading")
+    )) {
+    Set-BaseLedger $cixLedger $ciHead $x[1]
+    $r = Invoke-Ci
+    Assert-Verdict "C4n-$($x[0])-in-the-Baseline-table" $r 'WAIT' 40 $cif @($x[2])
+}
+Set-BaseLedger $cixLedger ("# morning`n`n" + $ciHead) @($baseNone)
+$r = Invoke-Ci
+Assert-Verdict 'C4n-a-Baseline-table-below-a-hash-line' $r 'WAIT' 40 $cif @('is split, or stands below')
+Set-BaseLedger $cixLedger $ciHead @($baseNone, '', 'a note | with a pipe')
+$r = Invoke-Ci
+Assert-Verdict 'C4n-control-a-note-below-a-blank-line' $r 'READY' 40 $cif
 [System.IO.File]::WriteAllText($cixLedger, "# Coordination ledger - $today`n`n## Log`n", $coordUtf8)
 $r = Invoke-Ci
 Assert-Verdict 'C4j-no-Baseline-section' $r 'WAIT' 40 $cif @('no Baseline table')

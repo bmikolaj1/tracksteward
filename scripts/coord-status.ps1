@@ -33,7 +33,7 @@
 # `STATUS: could not read - <reason>`, exit 2, nothing else (never "none" for a failure). So does a Tracks section
 # with no table, and one whose table is split: a table line below the table's end or below a `# ` line, up to the next
 # `## ` heading, or a line with a pipe right below the table (a row that lost its leading pipe; a note there needs a
-# blank line above it). Those rows would be missing from the board.
+# blank line above it), and what else Get-CoordTracksFault names. Those rows would be missing from the board.
 #
 # -Verify: for each live row with a PR that is not in the QUEUED group, `gh pr view` (state, head, mergeStateStatus)
 #   printed under the row; a row that says MERGED while its PR is not counts as MISMATCH; a Queue gate
@@ -104,22 +104,12 @@ $secFind = Get-Section 'Findings' $false
 $secQueue = Get-Section 'Queue' $false
 
 # The Tracks table comes from the lines already read (one read of the ledger: a swap of the file between two reads
-# cannot end in "could not read"). As in Read-CoordLedgerTracks the first pipe line starts the table and the first
-# non-pipe line after it ends it. That reader drops a table line below the end or below a `# ` line; this scan goes on
-# to the next `## ` heading and refuses such a line, and a section with no table too: a short or empty board would read
-# as "nothing runs".
-$tracksRaw = New-Object System.Collections.Generic.List[string]
-$tableEnded = $false
-for ($k = $secTracks.Header + 1; $k -lt $lines.Count -and $lines[$k] -notmatch '^##\s'; $k++) {
-    if ($lines[$k].TrimStart().StartsWith('|')) {
-        if ($tableEnded) { Exit-Unreadable "the ## Tracks table of $path is split, or stands below a '# ' line (rows from line $($k + 1) on would be dropped)" }
-        $tracksRaw.Add($lines[$k])
-    }
-    elseif ($tracksRaw.Count -gt 0 -or $lines[$k] -match '^#\s') {
-        if (-not $tableEnded -and $tracksRaw.Count -gt 0 -and $lines[$k].Contains('|')) { Exit-Unreadable "line $($k + 1) of $path, right below the ## Tracks table, holds a pipe: a row without its leading pipe, or a note that needs a blank line above it" }
-        $tableEnded = $true
-    }
-}
+# cannot end in "could not read"), through the scan every reader shares. A table it can read only in part is refused, and a
+# section with no table too: a short or empty board would read as "nothing runs".
+$scan = Get-CoordTracksScan ($lines -join "`n")
+$fault = Get-CoordTracksFault $scan $path
+if ($fault) { Exit-Unreadable $fault }
+$tracksRaw = $scan.Rows
 if ($tracksRaw.Count -eq 0) { Exit-Unreadable "the ## Tracks section of $path holds no table" }
 $rows = @()
 try { $rows = @(ConvertFrom-CoordTracksRows $tracksRaw $path) } catch { Exit-Unreadable $_.Exception.Message }
@@ -134,6 +124,8 @@ for ($k = $secTracks.Header + 1; $k -lt $secTracks.End; $k++) {
     if ($l -match '^[\s|:-]+$' -and $l.Contains('-')) { continue }
     $rowLine.Add($k + 1)
 }
+# The scan also ends a line at a lone carriage return, which is no line end here: every line number below it would be wrong.
+if ($rowLine.Count -ne $rows.Count) { Exit-Unreadable "a row of the ## Tracks table of $path holds a carriage return" }
 
 function Get-SectionLines($Sec) {
     if (-not $Sec) { return @() }

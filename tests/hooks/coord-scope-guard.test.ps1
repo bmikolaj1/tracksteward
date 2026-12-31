@@ -1289,6 +1289,17 @@ Invoke-Group 'G8 failure and output' {
     $lp = Use-Ledger -Rows @((RowA1)) -Columns $noScope
     Test-Warn 'G8-2 a Tracks table with no Scope column: malformed warning, edit allowed' (Invoke-Edit -Cwd $wtA1 -Path $outPath) @(('ledger ' + $lp + ' skipped: '))
 
+    # a Tracks table that can be read only in part. The rows below the split were not guarded, with no word.
+    $splitWhy = "is split, or stands below a '# ' line (rows from line "
+    $lp = Use-Ledger -Rows @((RowA2), '', (RowA1))
+    Test-Warn 'G8-17 a blank line in the Tracks table, the row of this track below it: edit allowed, the warning names the split' (Invoke-Edit -Cwd $wtA1 -Path $outPath) @(('ledger ' + $lp + ' skipped: the ## Tracks table of ' + $lp + ' '), $splitWhy)
+    $lp = Use-Ledger -Rows @((RowA1), 'a note', (RowA2))
+    Test-Warn 'G8-18 a note in the Tracks table, the row of this track above it: the same warning' (Invoke-Edit -Cwd $wtA1 -Path $outPath) @(('ledger ' + $lp + ' skipped: '), $splitWhy)
+    $lp = Use-Ledger -Rows @((RowA2), 'A1 | a row | without its leading pipe |')
+    Test-Warn 'G8-19 a row without its leading pipe: the warning names the line' (Invoke-Edit -Cwd $wtA1 -Path $outPath) @(('ledger ' + $lp + ' skipped: line '), 'right below the ## Tracks table, holds a pipe')
+    $null = Use-Ledger -Rows @((RowA2), (RowA1), '')
+    Test-Block 'G8-20 control: a second blank line after the whole table: still guarded' (Invoke-Edit -Cwd $wtA1 -Path $outPath) @($stdScopeTail)
+
     # unreadable listed ledger: another handle holds it with no sharing
     $lp = Use-Ledger -Rows @((RowA1))
     $fs = [System.IO.File]::Open($lp, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
@@ -1575,6 +1586,11 @@ Invoke-Group 'G11 round-1 fixes' {
     $lines = @([System.IO.File]::ReadAllText($af) -split "`n" | Where-Object { $_.Trim() })
     Report ($lines.Count -eq 1) 'F2-3 the coordinator anchor file keeps one line (no second line is appended)' ("lines: " + ($lines -join ' / '))
     Test-Allow 'F2-6 coordinator with cwd in A main itself editing the ledger: silent allow (the target is not in a linked worktree)' (Invoke-Edit -Cwd $repoA -Path $liveLedger -Tool 'Write' -Session 'sa-coord' -ProjectDir $repoA)
+    # no row of a split table is used, so the row above the split cannot give the warning of T1-1; the reason is said instead.
+    $lp = Use-Ledger -Rows @((RowA1), '', (RowA2))
+    $null = Write-AnchorFile 'sa-coord' @($repoA)
+    Test-Warn 'F2-7 coordinator writing into A1 while the Tracks table is split: a warning that names the split, never silent' (Invoke-Edit -Cwd $repoA -Path (Join-Path $wtA1 'other\x.txt') -Tool 'Write' -Session 'sa-coord' -ProjectDir $repoA) @(('ledger ' + $lp + ' skipped: '), 'is split, or stands below', "opened on the coordinator's checkout")
+    Test-Allow 'F2-8 control: the same session editing the split ledger, to repair it: silent allow' (Invoke-Edit -Cwd $repoA -Path $liveLedger -Tool 'Write' -Session 'sa-coord' -ProjectDir $repoA)
     # control: line 1 is a main checkout but its ledger is NOT listed; the row sits in another listed ledger
     $null = Use-Ledger -Rows @((RowA1)) -Repo $repoB
     $af = Write-AnchorFile 'sa-notcoord' @($repoA)

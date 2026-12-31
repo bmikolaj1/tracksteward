@@ -320,6 +320,14 @@ Write-Host '(S8) the table'
 $ragged = @($sample | ForEach-Object { $_ })
 $ragged[16] = '| T1 | C:\Fx\other | local_1111 | | C:\Fx\w4 | br-x | b/** | running |'
 Invoke-Refused 'S8 a ragged Tracks row: refused, unchanged' @{ Track = 'T2'; Text = 'x' } -Lines $ragged -Why 'cells'
+# a table that can be read only in part. T2 below the split got "no Tracks row", T2 above it was written.
+$t2At = [Array]::FindIndex([string[]]$sample, [Predicate[string]] { param($l) $l.StartsWith('| T2 ') })
+$splitAbove = @($sample[0..($t2At - 1)]) + @('') + @($sample[$t2At..($sample.Count - 1)])
+Invoke-Refused 'S8 a blank line above the row: refused, the reason names the split' @{ Track = 'T2'; Text = 'x' } -Lines $splitAbove -Why 'is split, or stands below'
+$splitBelow = @($sample[0..$t2At]) + @('a note') + @($sample[($t2At + 1)..($sample.Count - 1)])
+Invoke-Refused 'S8 a note below the row, more rows after it: refused as well' @{ Track = 'T2'; Text = 'x' } -Lines $splitBelow -Why 'is split, or stands below'
+$stray = @($sample[0..$t2At]) + @('## late') + @($sample[($t2At + 1)..($sample.Count - 1)])
+Invoke-Refused 'S8 a stray heading in the table: refused' @{ Track = 'T2'; Text = 'x' } -Lines $stray -Why 'below the heading that ends the ## Tracks section'
 $noTracks = @($sample | ForEach-Object { if ($_ -ceq '## Tracks') { '## Tracking' } else { $_ } })
 Invoke-Refused 'S8 no ## Tracks header: refused' @{ Track = 'T2'; Text = 'x' } -Lines $noTracks -Why "found 0 '## Tracks'"
 $twice = @($sample) + @('', '## Tracks', '', $tHead, $tSep, $r14)

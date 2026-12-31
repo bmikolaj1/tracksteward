@@ -475,8 +475,22 @@ Assert-HasNot 'P12c nothing SAFE' $r '(?m): SAFE'
 Assert-Coord 'P12c nothing applied' ((Get-State) -ceq $before) 'state changed'
 Set-PruneLedger @("| L2 | $($fx.Launch) | s2 | | ledgb | docs/** | | PR-OPEN |", '', "| LZ | $($fx.Launch) | s | | done-a | docs/** | | RUNNING |")
 $r = Invoke-Prune
-Assert-Coord 'P12d a Tracks table split by a blank line -> exit 2' ($r.Code -eq 2 -and $r.Last -match 'split by a non-table line') "exit=$($r.Code)`n$($r.Last)"
+Assert-Coord 'P12d a Tracks table split by a blank line -> exit 2' ($r.Code -eq 2 -and $r.Last -match 'is split, or stands below') "exit=$($r.Code)`n$($r.Last)"
 Assert-HasNot 'P12d nothing SAFE' $r '(?m): SAFE'
+# the shared reader is the only check of the table; every shape it can read only in part keeps everything, also with -Apply.
+$p12a = "| L2 | $($fx.Launch) | s2 | | ledgb | docs/** | | PR-OPEN |"
+$p12b = "| LZ | $($fx.Launch) | s | | done-a | docs/** | | RUNNING |"
+foreach ($x in @(
+        @('a blank line', @($p12a, '', $p12b)), @('a note', @($p12a, 'a note', $p12b)), @('a "# " line', @($p12a, '# x', $p12b)),
+        @('a sub-heading', @($p12a, '### x', $p12b)), @('a blank line below the header', @('', $p12a, $p12b)),
+        @('a lost leading pipe', @($p12a, $p12b.Substring(2))), @('a lost leading pipe behind a blank line', @($p12a, '', $p12b.Substring(2))),
+        @('a stray heading', @($p12a, '## x', $p12b)), @('a second Tracks heading', @($p12a, '', '## Tracks', '', $p12b))
+    )) {
+    Set-PruneLedger $x[1]
+    $before = Get-State
+    $r = Invoke-Prune -Extra '-Apply'
+    Assert-Coord "P12e $($x[0]) in the Tracks table: exit 2, the ledger named, nothing SAFE, nothing applied" ($r.Code -eq 2 -and $r.Last -match 'COULD NOT CHECK: .*ledger unreadable' -and $r.Out -notmatch '(?m): SAFE' -and (Get-State) -ceq $before) "exit=$($r.Code)`n$($r.Out)"
+}
 
 # ---- P15: origin's default branch --------------------------------------------------
 Write-Host "(P15) default branch"

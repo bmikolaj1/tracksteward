@@ -871,7 +871,11 @@ $cases2 = @(
     # The two no-table cases pin their own reason: without the explicit check the row parser still refuses
     # ('no Repo column'), so only the reason tells the check is there.
     @('the section holds prose and no table', (Set-TracksBody $baseQ @('', 'Tracks are kept in the other file.', '')), 'holds no table'),
-    @('the section is empty', (Set-TracksBody $baseQ @('')), 'holds no table')
+    @('the section is empty', (Set-TracksBody $baseQ @('')), 'holds no table'),
+    # the live track below the split was left out of the handover, with no word.
+    @('a blank line splits the table', (Set-TracksBody $baseQ @('', $tHead, $tSep, (New-Row 'r2live' $fxQ.Launch (New-Id) 'bq' '' 'running'), '', $otherRow, '')), 'is split, or stands below'),
+    @('a stray heading in the table', (Set-TracksBody $baseQ @('', $tHead, $tSep, (New-Row 'r2live' $fxQ.Launch (New-Id) 'bq' '' 'running'), '## late', $otherRow, '')), 'below the heading that ends the ## Tracks section'),
+    @('the last row lost its leading pipe', (Set-TracksBody $baseQ @('', $tHead, $tSep, (New-Row 'r2live' $fxQ.Launch (New-Id) 'bq' '' 'running'), $otherRow.TrimStart('|', ' '), '')), 'right below the ## Tracks table, holds a pipe')
 )
 foreach ($c in $cases2) {
     $p = New-HLedger ([string[]]$c[1])

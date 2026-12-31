@@ -18,7 +18,9 @@ guard (a plugin hook, on once the plugin is installed) can find it.
 
 ## Baseline
 
-<!-- CI: "yes" or "none". With "none", a PR with no checks can be READY; otherwise an empty rollup means WAIT. -->
+<!-- CI: "yes" or "none". With "none", a PR with no checks can be READY; otherwise an empty rollup means WAIT.
+One table, edited in place. A second table here, one further down with as many columns, a second `## Baseline` heading,
+or a note without a blank line above it can make it unreadable, and then CI counts as "yes". -->
 
 | Repo | origin/main | Open PRs | CI | Verified at |
 |------|-------------|----------|----|-------------|
@@ -34,7 +36,9 @@ BLOCKED MERGED DONE), which writes "<WORD> HH:mm; <text>", and coord-status.ps1 
 Lead with MERGED or DONE (upper case, the first word; DONE is also a track that finished with nothing to merge)
 when the track is finished, and never otherwise: "NOT MERGED ..." or "running; round 1 DONE" stay live.
 Every row needs exactly one cell per column, empty or not; a row carried from a ledger without the Model column
-gets an empty Model cell after Session. -->
+gets an empty Model cell after Session. This section holds one table and no other line that starts with a pipe, also
+not in a comment below it; a note goes under a blank line after the last row. No table further down may have as many
+columns as this one: its lines would read as lost rows. -->
 
 | Track | Repo | Session | Model | Cwd | Branch | Scope | PR | Status |
 |-------|------|---------|-------|-----|--------|-------|----|--------|

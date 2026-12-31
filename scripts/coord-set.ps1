@@ -184,8 +184,10 @@ try {
 
     $sec = Find-CoordSectionEnd -Lines $lines -Name 'Tracks' -Path $Ledger
     if (-not $sec.Ok) { Exit-NotWritten $sec.Error }
-    # The table: the first line that starts with a pipe, and the table lines after it (the
-    # reader's rule in Read-CoordLedgerTracks: the first other line after the rows ends it).
+    # A table that can be read only in part is refused, as in Read-CoordLedgerTracks: the row asked for may be one of those left out.
+    $fault = Get-CoordTracksFault (Get-CoordTracksScan ($lines -join "`n")) $Ledger
+    if ($fault) { Exit-NotWritten $fault }
+    # The table: the first line that starts with a pipe, and the table lines after it.
     $tbl = New-Object System.Collections.Generic.List[int]
     for ($k = $sec.Header + 1; $k -lt $sec.End; $k++) {
         if ($lines[$k].TrimStart().StartsWith('|')) { $tbl.Add($k) }

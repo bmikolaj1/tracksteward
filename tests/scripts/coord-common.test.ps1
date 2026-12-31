@@ -266,6 +266,69 @@ try { $null = Read-CoordLedgerTracks $ledger } catch { $threw = "$_" }
 Assert-Coord 'C2 a ragged row throws' ($threw -and $threw.Contains('cells')) "$threw"
 [System.IO.File]::WriteAllText($ledger, "# no tracks here`n", $coordUtf8)
 Assert-Coord 'C2 no Tracks section -> no rows' (@(Read-CoordLedgerTracks $ledger).Count -eq 0)
+# a table that can be read only in part is refused by both readers, with the reason and the line; the rows left out
+# were dropped with no word. The control and the last cases hold what must keep working.
+$c2h = "# L`n`n## Tracks`n`n"
+$c2t = "| Track | Repo | Branch | Scope |`n|---|---|---|---|`n"
+$c2a = "| A | r | b-a | s |`n"
+$c2b = "| B | r | b-b | s |`n"
+$c2n = "`n## Merge slots`n`n| 1 | x |`n"
+$c2split = "is split, or stands below a '# ' line (rows from line {0} on would be dropped)"
+$c2pipe = 'line {0} of {1}, right below the ## Tracks table, holds a pipe: a row without its leading pipe, or a note that needs a blank line above it'
+$c2row = 'line {0} of {1}, below the ## Tracks table, has a cell for every column: a row without its leading pipe'
+$c2twice = "line {0} of {1} is a second '## Tracks' heading (the rows below it would be dropped)"
+$c2behind = 'line {0} of {1}, below the heading that ends the ## Tracks section, reads as a row of its table (it would be dropped)'
+foreach ($x in @(
+        @('control: a whole table', ($c2h + $c2t + $c2a + $c2b + $c2n), 'A,B', '', 0),
+        @('a blank line in the table', ($c2h + $c2t + $c2a + "`n" + $c2b + $c2n), '', $c2split, 9),
+        @('a line of spaces in the table', ($c2h + $c2t + $c2a + "   `n" + $c2b + $c2n), '', $c2split, 9),
+        @('a note in the table', ($c2h + $c2t + $c2a + "a note`n" + $c2b + $c2n), '', $c2split, 9),
+        @('three blank lines and an indented row', ($c2h + $c2t + $c2a + "`n`n`n  " + $c2b + $c2n), '', $c2split, 11),
+        @('a sub-heading in the table', ($c2h + $c2t + $c2a + "### late`n" + $c2b + $c2n), '', $c2split, 9),
+        @('a "# " line in the table', ($c2h + $c2t + $c2a + "# late`n" + $c2b + $c2n), '', $c2split, 9),
+        @('a "# " line above the table', ($c2h + "# late`n" + $c2t + $c2a + $c2n), '', $c2split, 6),
+        @('a blank line below the header', ($c2h + $c2t + "`n" + $c2a + $c2n), '', $c2split, 8),
+        @('a split with CRLF line ends', ($c2h + $c2t + $c2a + "`n" + $c2b + $c2n).Replace("`n", "`r`n"), '', $c2split, 9),
+        @('a split made by a bare CR', ($c2h + $c2t + $c2a + "`r" + $c2b + $c2n), '', $c2split, 9),
+        @('a split table that ends the file', ($c2h + $c2t + $c2a + "`n" + $c2b.TrimEnd("`n")), '', $c2split, 9),
+        @('the last row without its leading pipe', ($c2h + $c2t + $c2a + $c2b.Substring(2) + $c2n), '', $c2pipe, 8),
+        @('a middle row without its leading pipe', ($c2h + $c2t + $c2a.Substring(2) + $c2b + $c2n), '', $c2pipe, 7),
+        @('a note with a pipe right below the table', ($c2h + $c2t + $c2a + "see a | b`n" + $c2n), '', $c2pipe, 8),
+        @('a row without its leading pipe behind a blank line', ($c2h + $c2t + $c2a + "`n" + $c2b.Substring(2) + $c2n), '', $c2row, 9),
+        @('the same behind a note', ($c2h + $c2t + $c2a + "a note`n`n" + $c2b.Substring(2) + $c2n), '', $c2row, 10),
+        @('a second heading in the middle of the table', ($c2h + $c2t + $c2a + "`n## Tracks`n`n" + $c2t + $c2b + $c2n), '', $c2twice, 9),
+        @('a second heading far below, in capitals', ($c2h + $c2t + $c2a + $c2n + "`n## Log`n`n10:00 x`n`n##  TRACKS `n`n" + $c2t + $c2b), '', $c2twice, 17),
+        @('a stray heading in the table', ($c2h + $c2t + $c2a + "## late`n" + $c2b + $c2n), '', $c2behind, 9),
+        @('a stray heading, a note and a row', ($c2h + $c2t + $c2a + "`n## late`n`na note`n`n " + $c2b + $c2n), '', $c2behind, 13),
+        @('a row at the end of the file', ($c2h + $c2t + $c2a + $c2n + "`n## Log`n`n10:00 x`n" + $c2b.TrimEnd("`n")), '', $c2behind, 16),
+        @('the same with CRLF line ends', ($c2h + $c2t + $c2a + $c2n + "`n## Log`n`n10:00 x`n" + $c2b).Replace("`n", "`r`n"), '', $c2behind, 16),
+        @('the same with bare CR line ends', ($c2h + $c2t + $c2a + $c2n + "`n## Log`n`n10:00 x`n" + $c2b).Replace("`n", "`r"), '', $c2behind, 16),
+        @('a section without a table', ($c2h + "(none)`n" + $c2n), '', 'holds no table', 0),
+        @('two blank lines after the table', ($c2h + $c2t + $c2a + $c2b + "`n" + $c2n), 'A,B', '', 0),
+        @('a note without a pipe right below the table', ($c2h + $c2t + $c2a + $c2b + "a note`n" + $c2n), 'A,B', '', 0),
+        @('a note with a pipe behind a blank line', ($c2h + $c2t + $c2a + $c2b + "`nsee a | b`n" + $c2n), 'A,B', '', 0),
+        @('a "# " line after the table', ($c2h + $c2t + $c2a + $c2b + "`n# late`n`n## Log`n"), 'A,B', '', 0),
+        @('a sub-heading above the table', ($c2h + "### live`n`n" + $c2t + $c2a + $c2b + $c2n), 'A,B', '', 0),
+        @('a file with bare CR line ends only', ($c2h + $c2t + $c2a + $c2b + $c2n).Replace("`n", "`r"), 'A,B', '', 0),
+        @('later headings and a log line that only name the section', ($c2h + $c2t + $c2a + $c2b + $c2n + "`n### Tracks`n`n## Tracks of old`n`n10:00 ## Tracks | a | b | c`n"), 'A,B', '', 0),
+        @('a wider table and a wide note below, not a row of this one', ($c2h + $c2t + $c2a + $c2b + "`n1 | 2 | 3 | 4 | 5 |`n`n## Usage`n`n| 1 | 2 | 3 | 4 | 5 |`n|---|---|---|---|---|`n"), 'A,B', '', 0),
+        @('a header and no rows', ($c2h + $c2t + $c2n), '', '', 0),
+        @('a blank line that ends the file', ($c2h + $c2t + $c2a + "`n"), 'A', '', 0)
+    )) {
+    [System.IO.File]::WriteAllText($ledger, $x[1], $coordUtf8)
+    $want = if ($x[3]) { $x[3] -f $x[4], $ledger } else { '' }
+    $got = $null; $threw = ''
+    try { $got = (@(Read-CoordLedgerTracks $ledger) | ForEach-Object { $_.Track }) -join ',' } catch { $threw = "$_" }
+    $bd = Read-CoordLedgerTracksBounded -Path $ledger -TimeoutMs 10000
+    $gotB = (@($bd.Rows) | ForEach-Object { $_.Track }) -join ','
+    if ($want) {
+        Assert-Coord "C2 $($x[0]): refused, naming the ledger and the reason" ($threw.Contains($want) -and $threw.Contains($ledger)) "rows=$got threw=$threw"
+        Assert-Coord "C2 $($x[0]): the bounded reader refuses with the same words and no rows" (-not $bd.Ok -and -not $bd.TimedOut -and [string]$bd.Error -ceq $threw -and @($bd.Rows).Count -eq 0) "ok=$($bd.Ok) rows=$gotB error=$($bd.Error)"
+    }
+    else {
+        Assert-Coord "C2 $($x[0]): every row, both readers" (-not $threw -and $got -ceq $x[2] -and $bd.Ok -and $gotB -ceq $x[2]) "rows=$got threw=$threw ok=$($bd.Ok) rows=$gotB error=$($bd.Error)"
+    }
+}
 
 Write-Host "(C3) check rollup"
 $roll = @(
@@ -1361,6 +1424,27 @@ Assert-Coord 'C19 a Tracks table with no line after it before end of file: malfo
 New-TracksLedger $lp -Tail "`n"
 $b = Read-CoordLedgerTracksBounded -Path $lp
 Assert-Coord 'C19 ... but one blank line after the rows ends the table' ($b.Ok -and @($b.Rows).Count -eq 2) "ok=$($b.Ok) rows=$(@($b.Rows).Count) error=$($b.Error)"
+# the read goes on to the next "## " heading, over more than one 64 KiB chunk, and never past the cap.
+$notes = "`n" + (("$trkFiller`n") * 1000)
+New-TracksLedger $lp -Tail ($notes + $trkRows[1] + "`n" + $trkTail)
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 a row far below the table, in a later chunk: refused as split' (-not $b.Ok -and ([string]$b.Error) -match 'is split, or stands below') "ok=$($b.Ok) rows=$(@($b.Rows).Count) error=$($b.Error)"
+New-TracksLedger $lp -Tail ($notes + $trkTail)
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 control: the same notes with no row below them: Ok, both rows' ($b.Ok -and @($b.Rows).Count -eq 2) "ok=$($b.Ok) error=$($b.Error)"
+New-TracksLedger $lp -PadAfter 200000
+[System.IO.File]::AppendAllText($lp, "`n## Tracks`n", $coordUtf8)
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 a second heading behind 200 kB of Log: refused' (-not $b.Ok -and ([string]$b.Error) -match "is a second '## Tracks' heading") "ok=$($b.Ok) error=$($b.Error)"
+New-TracksLedger $lp -PadAfter 1200000
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 a Log that goes past the cap changes nothing: Ok, both rows' ($b.Ok -and @($b.Rows).Count -eq 2) "ok=$($b.Ok) error=$($b.Error)"
+New-TracksLedger $lp -Tail "`n" -PadAfter 1200000
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 a Tracks section cut by the cap: refused, a split could stand behind it' (-not $b.Ok -and ([string]$b.Error) -match 'does not end within the first 1 MiB') "ok=$($b.Ok) error=$($b.Error)"
+[System.IO.File]::AppendAllText($lp, $trkRows[1] + "`n", $coordUtf8)
+$b = Read-CoordLedgerTracksBounded -Path $lp
+Assert-Coord 'C19 a row behind the cap is not read: the same reason, not the split' (-not $b.Ok -and ([string]$b.Error) -match 'does not end within the first 1 MiB') "ok=$($b.Ok) error=$($b.Error)"
 New-TracksLedger $lp -Heading $false
 $b = Read-CoordLedgerTracksBounded -Path $lp
 Assert-Coord 'C19 no ## Tracks heading: malformed' (-not $b.Ok -and ([string]$b.Error) -match 'Tracks') "ok=$($b.Ok) error=$($b.Error)"

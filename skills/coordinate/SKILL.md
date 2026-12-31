@@ -109,7 +109,10 @@ worktree, never a linked one, so every session finds the same file. Gitignore th
   after the number (`#12 <repo> @<sha>`): the board then shows the slot on the row of that repo only.
 - **Tracks table.** Its columns are Track, Repo, Session, Model, Cwd, Branch, Scope, PR and Status,
   and every row needs exactly one cell per column, even an empty one: a ragged row makes the whole
-  table unreliable to read.
+  table unreadable. So does a blank line, a note or a heading inside the table, a row without its leading pipe, a
+  second `## Tracks` heading, and a table further down with as many columns. The scripts that read the table then
+  refuse it (`coord-get.ps1` and `coord-log.ps1` still work), and the scope guard guards none of its rows and says so
+  in a warning.
   - **Status cell:** lead with `MERGED` or `DONE` (upper case, the first word) when the track is
     finished, and never otherwise. A row is finished only by that first word, so `NOT MERGED ...`
     or `running; round 1 DONE` stay live. Briefing and slot checks look at live rows only.
