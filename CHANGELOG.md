@@ -51,6 +51,17 @@
   a base with one is not checked, nor taken as `-Base` by `repo-snapshot.ps1`. `merge-verify.ps1` reads origin's default
   branch whole, also with a no-break space at its end. In printed text a tab stays a tab, and a soft hyphen and format
   characters above U+FFFF are spelled out too.
+- **The same for `prune-scan.ps1` and the scope guard.** `prune-scan.ps1 -Apply` could remove more than it should: a
+  pull request merged into a branch that only looks like the default one counted as merged, a branch held by a rebase or
+  a bisect could be missed, a worktree switched to a look-alike branch was still removed, and, with git's
+  `core.quotepath` off, an ignored folder that only looks like `build` counted as a build cache. These names are now
+  compared exactly, origin's default branch is read whole, a live ledger row also protects a branch with white space at
+  the end of its name, and a name with a double quote is `KEEP`. In the scope guard a second ledger row grants a write
+  in another tree only when the branch name is exactly the same. A session whose branch only looks like a row's is still
+  guarded, but the row of its own folder goes first, also when that row's scope is wider; the guard's warning then
+  spells out a zero-width character.
+- **`repo-snapshot.ps1` lists two kinds of branches it left out:** a remote branch with `HEAD` in its name in any case
+  (`fix-header`), and a stale merged branch that shares its name with a tag.
 - **A moved submodule is always a changed file** for `slot-check.ps1` and `repo-snapshot.ps1`. Where `.gitmodules` or
   the config tells git to ignore a submodule, git left it out of the list, so a pull request that moved it outside its
   scope read as READY. The command the skill gives for a check by hand lists it too.

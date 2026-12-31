@@ -316,7 +316,7 @@ foreach ($repo in $Repos) {
     }
 
     Write-Line "-- remote branches"
-    (Invoke-CoordGit $repo @('branch', '-r')).Out | Where-Object { $_ -notmatch 'HEAD' } | ForEach-Object { Write-Line "   $($_.Trim(' '))" }
+    (Invoke-CoordGit $repo @('branch', '-r')).Out | Where-Object { $_ -cnotmatch '\A *[^ ]+/HEAD -> ' } | ForEach-Object { Write-Line "   $($_.Trim(' '))" }
 
     # Worktrees from the porcelain list: path, branch, lock (+ pid check), prunable.
     Write-Line "-- worktrees"
@@ -358,7 +358,8 @@ foreach ($repo in $Repos) {
                 if (-not $byRef.ContainsKey($k)) { $byRef[$k] = New-Object System.Collections.Generic.List[object] }
                 $byRef[$k].Add($m)
             }
-            $locals = @((Invoke-CoordGit $repo @('for-each-ref', '--format=%(objectname) %(refname:short)', 'refs/heads')).Out | Where-Object { $_ })
+            # lstrip, not short: short gives heads/<name> when a tag has the same name.
+            $locals = @((Invoke-CoordGit $repo @('for-each-ref', '--format=%(objectname) %(refname:lstrip=2)', 'refs/heads')).Out | Where-Object { $_ })
             $found = 0
             foreach ($entry in $locals) {
                 # The sha first, so that the output never starts with a name (PowerShell drops a byte order mark there).

@@ -60,6 +60,8 @@
 #       names, also with a no-break space at its end;
 #       a file name with a backslash is out of scope. (The ledger row beside #42
 #       is a control.)
+#   N28 a stale branch that shares its name with a tag is listed; a remote branch
+#       with head in its name is listed, the origin/HEAD pointer is not
 #
 # Run:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\scripts\repo-snapshot.test.ps1 [-ScriptPath <mutant copy>]
 # Exit: 0 = all passed, 1 = a case failed.
@@ -484,6 +486,19 @@ Invoke-HookTestGit $fx8.Launch @('checkout', '--quiet', '-b', ([char]0xFEFF + 'x
 Invoke-HookTestGit $fx8.Launch @('branch', '--quiet', '-D', 'main')
 $r = Invoke-Snap -Cwd $fx8.Launch -Rules @((New-CoordRule '^pr list .*--state merged' (ConvertTo-J @([ordered]@{ number = 60; headRefName = 'x'; headRefOid = $tip8 }))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
 Assert-Coord 'N27 the first local branch keeps the byte order mark at its start' (-not $r.Last.Contains('stale merged branch')) $r.Last
+
+Write-Host "(N28) a tag of the same name, and head in a branch name"
+$fx10 = New-CoordFixture $root 'fx10'
+$tip10 = Get-CoordGitOut $fx10.Launch @('rev-parse', 'HEAD')
+Invoke-HookTestGit $fx10.Launch @('branch', 'tagged')
+Invoke-HookTestGit $fx10.Launch @('tag', 'tagged')
+foreach ($b in 'fix-header', 'HEADER') { Invoke-HookTestGit $fx10.Work @('push', '--quiet', 'origin', "refs/remotes/origin/main:refs/heads/$b") }
+Invoke-HookTestGit $fx10.Launch @('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+$r = Invoke-Snap -Cwd $fx10.Launch -Rules @((New-CoordRule '^pr list .*--state merged' (ConvertTo-J @([ordered]@{ number = 61; headRefName = 'tagged'; headRefOid = $tip10 }))), (New-CoordRule '^pr list' '[]'), (New-CoordRule '^run list' '[]'))
+Assert-Coord 'N28 a stale branch that shares its name with a tag is listed' ($r.Last -match 'stale merged branch tagged(,|$)') $r.Last
+Assert-Has 'N28 a remote branch with head in its name is listed' $r '(?m)^   origin/fix-header\s*$'
+Assert-Has 'N28 also in capitals' $r '(?m)^   origin/HEADER\s*$'
+Assert-HasNot 'N28 control: the origin/HEAD pointer is left out' $r '(?m)^   origin/HEAD\b'
 
 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
