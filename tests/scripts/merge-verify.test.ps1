@@ -740,7 +740,7 @@ Assert-Coord 'N9-no-scope-column verdict line unchanged' ($r.Last -ceq $base9.La
 
 # a table split by a blank line: the row below it got no NOTIFY line, with no word.
 $led = New-NotifyLedger $c 'n9c' @((New-NotifyRow 'rc-a' $c.Fx.Launch 'local_aaa' 'a-branch' 'running'), '', (New-NotifyRow 'rc-b' $c.Fx.Launch 'local_bbb' 'b-branch' 'running'))
-$r = Invoke-Notify $c (Get-NotifyJson $c) $led $flags
+$r = Invoke-Notify $c (Get-NotifyJson $c) $led $flags -NoDeleteFlag
 Assert-Verify 'N9-split-table' $r 'OK' 0
 Assert-NoneLine 'N9-split-table' $r
 Assert-Coord 'N9-split-table the line names the split' ((Get-NotifyLines $r)[0].Contains('is split, or stands below')) $r.Out
