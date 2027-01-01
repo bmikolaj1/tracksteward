@@ -59,7 +59,7 @@
 #   G15 a tree git names no main checkout for (a worktree of a --separate-git-dir repository): a warning
 #   G16 a slow machine: a run that ends in the time budget warning is run once more; twice is UNCHECKED on a
 #      hosted runner and red elsewhere, more than a few in one suite run are red, and a wrong verdict without that
-#      warning is red at once
+#      warning is red at once; the limit of G9-2 follows the start-up of a bare powershell.exe
 #   S6 plugin wiring: hooks.json shape and launcher (space, brackets, backtick; a
 #      sibling folder is not run), the ..\scripts layout, the off switch, the
 #      anchor policy and pruning, name-only Session cells, no registered ledger
@@ -204,16 +204,22 @@ function Start-TestProcess {
 # How long past the start-up baseline a call that must not wait for a network host may take: the guard's 3 s budget and
 # some slack; on a hosted runner the 8.5 s that the guard leaves of its hook timeout (a shorter wait shows only in a local run).
 $stallMs = if ($env:TRACKSTEWARD_SKIP_TIMING -ceq '1') { 8500 } else { 3400 }
-# Startup cost of a bare powershell.exe: the budget bounds what the script does,
-# not the process launch, so the timing rows subtract this (median of 3).
+# Startup cost of a bare powershell.exe: the budget bounds what the script does, not the process launch, so the rows that
+# bound a whole call add this (the median of 3, taken once) to their limit. G9-2 measures its own, beside its runs.
+function Get-StartupMs { return [int](Start-TestProcess -Arguments '-NoProfile -ExecutionPolicy Bypass -Command "exit 0"' -Seconds 60).Ms }
 function Get-StartupBaselineMs {
-    $ms = @()
-    for ($i = 0; $i -lt 3; $i++) {
-        $r = Start-TestProcess -Arguments '-NoProfile -ExecutionPolicy Bypass -Command "exit 0"' -Seconds 60
-        $ms += [int]$r.Ms
-    }
+    $ms = @(); for ($i = 0; $i -lt 3; $i++) { $ms += Get-StartupMs }
     return [int](($ms | Sort-Object)[1])
 }
+# The limit for the guard's own work in G9-2: 1 s on a quiet PC, times the load factor, which is the start-up of a bare
+# powershell.exe measured beside the runs it judges, divided by 120 ms (a quiet PC; 124 to 137 ms were measured), never
+# under 1 or over 3. A busy PC slows both; a guard that became slow does not slow the bare start-up. At 3 the row says
+# little: the limit is then as long as the guard's own budget.
+$quietStartupMs = 120
+function Get-ProcessingLimitMs([int]$StartupMs) {
+    return [int][math]::Ceiling(1000 * [math]::Min(3.0, [math]::Max(1.0, $StartupMs / $quietStartupMs)))
+}
+function Test-ProcessingInLimit([int]$WallMs, [int]$StartupMs) { return (($WallMs - $StartupMs) -lt (Get-ProcessingLimitMs $StartupMs)) }
 $baselineMs = Get-StartupBaselineMs
 Write-Host "info  powershell.exe start-up baseline: $baselineMs ms (median of 3)"
 
@@ -1394,13 +1400,17 @@ Invoke-Group 'G9 runtime' {
     $paths += Set-TestLedger -Rows @((New-LedgerRow 'TC' $repoC 'main' $repoC 'lib/**' ($idp + 'c1c1c1c1') 'running')) -Repo $repoC -TargetBytes 80000
     $paths += Set-TestLedger -Rows @((New-LedgerRow 'TD' $repoD 'main' $repoD 'lib/**' ($idp + 'd1d1d1d1') 'running')) -Repo $repoD -TargetBytes 80000
     Set-TestIndex -Date $today -Paths $paths
-    $ms = @(); $last = $null
-    for ($i = 0; $i -lt 3; $i++) { $last = Invoke-Edit -Cwd $wtA1 -Path $outPath; $ms += [int]$last.Ms }
+    # Each run has a bare start-up measured right before it: the one at the top of the suite is minutes old here, and the PC
+    # can have become busy since.
+    $ms = @(); $starts = @(); $last = $null
+    for ($i = 0; $i -lt 3; $i++) { $starts += Get-StartupMs; $last = Invoke-Edit -Cwd $wtA1 -Path $outPath; $ms += [int]$last.Ms }
     $sorted = @($ms | Sort-Object)
-    $processing = $sorted[1] - $baselineMs
-    Write-Host ("info  four 78 KiB ledgers: wall-clock {0} ms (runs: {1}), start-up baseline {2} ms, processing about {3} ms" -f $sorted[1], ($ms -join '/'), $baselineMs, $processing)
+    $startMs = [int](($starts | Sort-Object)[1])
+    $processing = $sorted[1] - $startMs
+    $processingLimitMs = Get-ProcessingLimitMs $startMs
+    Write-Host ("info  four 78 KiB ledgers: wall-clock {0} ms (runs: {1}), start-up beside them {2} ms (runs: {3}), processing about {4} ms, limit {5} ms" -f $sorted[1], ($ms -join '/'), $startMs, ($starts -join '/'), $processing, $processingLimitMs)
     Test-Block 'G9-1 four listed 78 KiB ledgers: the call still blocks the out-of-scope path' $last @($stdScopeTail)
-    Report-Timing ((Test-Ran $last @('block')) -and $processing -lt 1000) 'G9-2 four listed 78 KiB ledgers: processing (median wall-clock minus the powershell.exe start-up baseline) under 1 s' "median wall-clock $($sorted[1]) ms, baseline $baselineMs ms"
+    Report-Timing ((Test-Ran $last @('block')) -and (Test-ProcessingInLimit $sorted[1] $startMs)) 'G9-2 four listed 78 KiB ledgers: processing (median wall-clock minus the powershell.exe start-up measured beside it) under 1 s x the load factor' "processing $processing ms, limit $processingLimitMs ms; median wall-clock $($sorted[1]) ms, start-up $startMs ms (a quiet PC: $quietStartupMs ms)"
 
     # an index of 9 entries reads the first 8 and warns
     Reset-State
@@ -2108,6 +2118,13 @@ Invoke-Group 'G16 slow machine' {
     try { foreach ($c in $cases) { $got += [string](& $row $c[0] $c[1] $c[2] $c[3] $c[4] $c[5]) } }
     finally { $env:TRACKSTEWARD_SKIP_TIMING, $script:slowRuns, $script:passed, $script:failed, $script:skipped = $keep }
     for ($n = 0; $n -lt $cases.Count; $n++) { Report ($got[$n] -ceq $cases[$n][6]) "G16-$($n + 1) $($cases[$n][7])" "got '$($got[$n])', want '$($cases[$n][6])'" }
+    # The limit of G9-2: start-up, limit.
+    $limits = @(@(60, 1000), @(120, 1000), @(207, 1725), @(360, 3000), @(900, 3000))
+    $gotLimits = @($limits | ForEach-Object { Get-ProcessingLimitMs $_[0] }) -join ' '
+    $wantLimits = @($limits | ForEach-Object { $_[1] }) -join ' '
+    Report ($gotLimits -ceq $wantLimits) 'G16-10 the limit of G9-2 follows the start-up: 1 s up to 120 ms, in proportion above it, never over 3 s' "got '$gotLimits', want '$wantLimits'"
+    Report (Test-ProcessingInLimit 1431 207) 'G16-11 a busy PC (start-up 207 ms, wall-clock 1431 ms, as measured in a red night run) is inside the limit of G9-2' 'outside the limit'
+    Report (-not (Test-ProcessingInLimit 1431 130)) 'G16-12 the same wall-clock on a quiet PC (start-up 130 ms) is a slow guard: outside the limit of G9-2' 'inside the limit'
 }
 
 # ===========================================================================

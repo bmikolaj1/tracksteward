@@ -91,6 +91,8 @@
 - **The guard's tests tell a slow machine from a wrong guard.** A case in which the guard ran out of its time budget
   runs once more. A second time it reads UNCHECKED on a GitHub runner and red anywhere else, never green; more than six
   such runs in one suite run are red everywhere. Any other wrong verdict is red at once, as before.
+  The speed check G9-2 no longer has a fixed limit of 1 second: the limit grows with the time a bare `powershell.exe`
+  takes to start, measured beside the runs it judges, up to 3 seconds. On a quiet PC it stays at about 1 second.
 - **`slot-check.ps1` and `repo-snapshot.ps1` see runs that have no job yet, or never got one.** GitHub lists the jobs of
   a run as checks only once they exist, so a run that waited, failed to start or needed approval was not in the list,
   and neither was the next job of a run in progress: `slot-check.ps1` could say READY. Both now read the checks and the
